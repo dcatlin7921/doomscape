@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build only the native runtime. No game data is needed.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 : "${ANDROID_NDK_HOME:?Point ANDROID_NDK_HOME at Android NDK r27b}"
 test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" || { echo "NDK toolchain missing" >&2; exit 1; }
 if (( $# == 0 )); then set -- x86_64 arm64-v8a; fi

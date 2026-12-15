@@ -79,17 +79,14 @@ public class MainActivity extends Activity {
         final String selectedId;
         final String selectedName;
         final String selectedError;
-        final boolean legacyFreedoomAvailable;
-        final List<WadLibrary.Entry> imported;
+        final List<WadLibrary.Entry> games;
 
         WadUiSnapshot(String selectedId, String selectedName, String selectedError,
-                      boolean legacyFreedoomAvailable, List<WadLibrary.Entry> imported) {
+                      List<WadLibrary.Entry> games) {
             this.selectedId = selectedId;
             this.selectedName = selectedName;
             this.selectedError = selectedError;
-            this.legacyFreedoomAvailable = legacyFreedoomAvailable;
-            this.imported = java.util.Collections.unmodifiableList(
-                    new java.util.ArrayList<>(imported));
+            this.games = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(games));
         }
     }
 
@@ -146,7 +143,6 @@ public class MainActivity extends Activity {
     private TextView gameDataNotice;
     private Button importIwadButton;
     private Button selectImportedIwadButton;
-    private Button freedoomIwadButton;
     private boolean wadConfirmDialogShowing = false;
 
     /** Diagnostics card: the log summary line. */
@@ -249,7 +245,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Autonomous DOOM live wallpaper");
+        subtitle.setText("Rook plays on your home screen");
         /*
          * Five taps opens the header inspector. This is the reflex that solved
          * the red/blue swap — reading the frame file's raw bytes — made into a
@@ -868,16 +864,16 @@ public class MainActivity extends Activity {
         gameSpeedFeedback = addSettingFeedback(speedCard);
 
         LinearLayout goalCard = optionalCard(root);
-        goalCard.addView(sectionLabel("AutoDoom goal"));
+        goalCard.addView(sectionLabel("Rook’s goal"));
         TextView goalHelp = new TextView(this);
-        goalHelp.setText("Guides the bot’s choices. It can change course to fight, resupply, or survive.");
+        goalHelp.setText("Rook uses AutoDoom to play offline. Choose what Rook should prioritize.");
         goalHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         goalHelp.setTextColor(MUTED);
         goalCard.addView(goalHelp);
         activeBotGoal = addSettingFeedback(goalCard);
 
         Spinner goalSpinner = new Spinner(this, Spinner.MODE_DROPDOWN);
-        goalSpinner.setContentDescription("Selected AutoDoom goal");
+        goalSpinner.setContentDescription("Rook’s goal");
         goalSpinner.setAdapter(choiceSpinnerAdapter(
                 java.util.Arrays.asList(Settings.BOT_GOAL_NAMES)));
         goalSpinner.setSelection(Settings.getBotGoal(this));
@@ -1898,7 +1894,7 @@ public class MainActivity extends Activity {
      */
     private String engineSummary() {
         if (!selectedWadIsAvailable()) {
-            return "Import and select a game IWAD to start.";
+            return "Import a game IWAD to start.";
         }
         if (!engineResourcesReady()) {
             return "Tap Prepare engine resources to continue.";
@@ -2198,9 +2194,9 @@ public class MainActivity extends Activity {
                 || !java.util.Objects.equals(WadLibrary.selectedId(this), snapshot.selectedId);
     }
 
-    private boolean hasImportedWads() {
+    private boolean hasSavedGames() {
         WadUiSnapshot snapshot = wadUiSnapshot;
-        return snapshot != null && !snapshot.imported.isEmpty();
+        return snapshot != null && !snapshot.games.isEmpty();
     }
 
     /** Send the manual replan and observe progress independently of its acknowledgement. */
@@ -2471,10 +2467,13 @@ public class MainActivity extends Activity {
         boolean bound = binding == WallpaperBinding.BOUND;
 
         if (!selectedWadIsAvailable()) {
-            setupStatus.setText("A game IWAD is required.");
-            setupHelp.setText("Import a local Freedoom Phase 1, Doom, or Ultimate Doom IWAD, "
-                    + "then select it.");
-            setupButton.setText(hasImportedWads() ? "Select imported IWAD" : "Import IWAD");
+            boolean saved = hasSavedGames();
+            setupStatus.setText(saved ? "Choose a game to continue." : "Add a game to get started.");
+            setupHelp.setText(saved ? "Each game keeps its own progress."
+                    : "Save a game’s .wad file to Downloads, then import it here. "
+                      + "Rook is built in and plays offline.");
+            setupButton.setText(wadOperationInProgress ? "Checking game…"
+                    : saved ? "Choose game" : "Import IWAD");
         } else if (!engineResourcesReady()) {
             setupStatus.setText("Engine resources need to be prepared.");
             setupHelp.setText("DoomScape copies the engine resources to app storage once.");
@@ -3103,7 +3102,7 @@ public class MainActivity extends Activity {
     private void applyWallpaper() {
         if (wadOperationInProgress || extracting) return;
         if (!selectedWadIsAvailable()) {
-            if (hasImportedWads()) {
+            if (hasSavedGames()) {
                 showImportedWadChoices();
             } else {
                 openIwadDocumentPicker();
@@ -3179,7 +3178,7 @@ public class MainActivity extends Activity {
         importLp.rightMargin = dp(4);
         choices.addView(importIwadButton, importLp);
 
-        selectImportedIwadButton = actionButton("Select imported");
+        selectImportedIwadButton = actionButton("Choose game");
         selectImportedIwadButton.setOnClickListener(v -> showImportedWadChoices());
         LinearLayout.LayoutParams selectLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -3187,14 +3186,8 @@ public class MainActivity extends Activity {
         choices.addView(selectImportedIwadButton, selectLp);
         dataCard.addView(choices);
 
-        freedoomIwadButton = actionButton("Use saved Freedoom");
-        freedoomIwadButton.setOnClickListener(v ->
-                requestWadSelection(WadLibrary.DEFAULT_ID, "saved Freedoom"));
-        dataCard.addView(freedoomIwadButton);
-
         gameDataSummary.setText("Checking local game data…");
         selectImportedIwadButton.setEnabled(false);
-        freedoomIwadButton.setVisibility(View.GONE);
         refreshGameDataCard();
         requestWadUiSnapshotRefresh(false);
     }
@@ -3226,15 +3219,16 @@ public class MainActivity extends Activity {
             // Keep the last available running-state signal if native status is unavailable.
         }
         StringBuilder state = new StringBuilder();
-        state.append("Selected: ").append(selectedName);
+        if (selectedId == null && !selectedMissing) {
+            state.append("Choose one game to start. Freedoom Phase 1, Doom and Ultimate Doom "
+                    + "are supported. Extract ZIP files before importing.");
+        } else {
+            state.append("Selected: ").append(selectedName);
+        }
         if (running && engineExited) {
             state.append("\nEngine exited. The selected data will be used after restart.");
         } else if (!running) {
-            if (selectedId == null) {
-                state.append("\nImport Freedoom Phase 1, Doom, or Ultimate Doom.");
-            } else if (!selectedMissing) {
-                state.append("\nThe next engine start will use this data.");
-            }
+            if (selectedId != null && !selectedMissing) state.append("\nReady to play.");
         } else if (runningId != null && runningId.equals(selectedId)) {
             state.append("\nRunning: ")
                     .append(wadLabel(runningId, runningName));
@@ -3260,13 +3254,11 @@ public class MainActivity extends Activity {
             gameDataNotice.setVisibility(View.VISIBLE);
         }
 
-        setGameDataButtonsEnabled(!wadOperationInProgress, !snapshot.imported.isEmpty());
-        boolean runningOther = running && (runningId == null
-                || !WadLibrary.DEFAULT_ID.equals(runningId));
-        freedoomIwadButton.setVisibility(
-                snapshot.legacyFreedoomAvailable
-                        && (!WadLibrary.DEFAULT_ID.equals(selectedId) || runningOther)
-                                ? View.VISIBLE : View.GONE);
+        // On first run the primary setup button already opens the picker.
+        boolean firstRun = snapshot.games.isEmpty() && !selectedMissing && selectedId == null;
+        importIwadButton.setVisibility(firstRun ? View.GONE : View.VISIBLE);
+        selectImportedIwadButton.setVisibility(firstRun ? View.GONE : View.VISIBLE);
+        setGameDataButtonsEnabled(!wadOperationInProgress, !snapshot.games.isEmpty());
     }
 
     private void setGameDataButtonsEnabled(boolean enabled, boolean hasImported) {
@@ -3274,7 +3266,6 @@ public class MainActivity extends Activity {
         if (selectImportedIwadButton != null) {
             selectImportedIwadButton.setEnabled(enabled && hasImported);
         }
-        if (freedoomIwadButton != null) freedoomIwadButton.setEnabled(enabled);
     }
 
     /** Read and validate WAD metadata on the worker executor, then render on main. */
@@ -3332,14 +3323,13 @@ public class MainActivity extends Activity {
             selectedError = conciseError(e);
             selectedName = "Unavailable IWAD";
         }
-        List<WadLibrary.Entry> imported = java.util.Collections.emptyList();
+        List<WadLibrary.Entry> games = java.util.Collections.emptyList();
         try {
-            imported = WadLibrary.listImported(context);
+            games = WadLibrary.listGames(context);
         } catch (RuntimeException e) {
-            DiagLog.w(TAG, "could not read imported IWAD list", e);
+            DiagLog.w(TAG, "could not read game list", e);
         }
-        return new WadUiSnapshot(selectedId, selectedName, selectedError,
-                WadLibrary.hasLegacyFreedoom(context), imported);
+        return new WadUiSnapshot(selectedId, selectedName, selectedError, games);
     }
 
     private static String wadLabel(String id, String name) {
@@ -3388,17 +3378,31 @@ public class MainActivity extends Activity {
             String message;
             try {
                 WadLibrary.Entry entry = WadLibrary.importDocument(app, uri);
-                message = entry.repaired
-                        ? "Repaired " + entry.displayName + ". Its checkpoints and settings are intact."
-                        : "Imported " + entry.displayName + ". It is ready to select.";
+                // Select the first game through the same path as an explicit
+                // choice. Never switch away from an existing game on import.
+                String selected = WadLibrary.selectedId(app);
+                if (selected == null) {
+                    synchronized (WAD_STATE_LOCK) {
+                        wadPendingSelectionId = entry.id;
+                        wadPendingSelectionName = entry.displayName;
+                    }
+                }
+                if (entry.repaired) {
+                    message = "Repaired " + entry.displayName + ". Progress is unchanged.";
+                } else if (entry.id.equals(selected)) {
+                    message = "Already selected. Progress is unchanged.";
+                } else if (selected == null) {
+                    message = "Selecting " + entry.displayName + "…";
+                } else {
+                    message = entry.displayName + " is available. Tap Choose game to switch.";
+                }
             } catch (Exception e) {
-                message = "IWAD import failed: " + conciseError(e)
-                        + ". The current game data is unchanged.";
+                message = "Import failed. " + conciseError(e) + "\nYour games are unchanged.";
             }
             wadOperationInProgress = false;
             wadOperationStatus = "";
             wadOperationMessage = message;
-            refreshActiveWadActivity(false);
+            refreshActiveWadActivity(true);
         });
     }
 
@@ -3425,15 +3429,15 @@ public class MainActivity extends Activity {
         WadUiSnapshot snapshot = wadUiSnapshot;
         if (snapshot == null || wadSnapshotLoading) {
             wadListDialogPending = true;
-            wadOperationMessage = "Loading imported IWADs…";
+            wadOperationMessage = "Loading games…";
             refreshGameDataCard();
             requestWadUiSnapshotRefresh(false);
             return;
         }
-        List<WadLibrary.Entry> entries = snapshot.imported;
+        List<WadLibrary.Entry> entries = snapshot.games;
         wadListDialogPending = false;
         if (entries.isEmpty()) {
-            wadOperationMessage = "No user-imported IWADs yet. Import a local file first.";
+            wadOperationMessage = "Import a local IWAD first.";
             refreshGameDataCard();
             return;
         }
@@ -3448,7 +3452,7 @@ public class MainActivity extends Activity {
             if (entry.id.equals(selectedId)) checked = i;
         }
         new AlertDialog.Builder(this)
-                .setTitle("Select imported IWAD")
+                .setTitle("Choose game")
                 .setSingleChoiceItems(labels, checked, (dialog, which) -> {
                     WadLibrary.Entry entry = entries.get(which);
                     requestWadSelection(entry.id,
@@ -3539,7 +3543,8 @@ public class MainActivity extends Activity {
         try {
             DoomGame.get().requestWadSwitch(id, (result, message) -> {
                 wadOperationStatus = result;
-                wadOperationMessage = message == null ? result : message;
+                wadOperationMessage = DoomGame.WAD_SWITCH_SELECTED_FOR_NEXT_START.equals(result)
+                        ? "" : message == null ? result : message;
                 if (DoomGame.WAD_SWITCH_RESTARTING.equals(result)) {
                     wadRestartAuthorized = true;
                     refreshActiveWadActivity(true);

@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.22)
 project(doomscape C CXX)
 set(CMAKE_CXX_STANDARD 17)
+# Keep source locations useful in diagnostics without embedding local paths.
+get_filename_component(APP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+add_compile_options("-ffile-prefix-map=${APP_ROOT}=."
+                    "-ffile-prefix-map=${CMAKE_ANDROID_NDK}=ndk")
 set(ENGINE_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../build/engine/vendor/autodoom")
 set(SDL2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../build/engine/vendor/SDL2")
 set(SDL_MIXER_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../build/engine/vendor/SDL_mixer")

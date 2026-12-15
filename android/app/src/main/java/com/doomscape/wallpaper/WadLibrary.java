@@ -40,6 +40,11 @@ import java.util.UUID;
 public final class WadLibrary {
     /** ID for Freedoom data already saved by older installs. */
     public static final String DEFAULT_ID = "freedoom";
+    // The legacy file used a fixed save directory. A second import of the
+    // very same game must not silently start a different campaign.
+    private static final String LEGACY_FREEDOOM_SHA256 =
+            "7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d";
+    private static final String LEGACY_NAME = "Freedoom Phase 1 (saved)";
     public static final long MAX_IMPORT_BYTES = 128L * 1024L * 1024L;
 
     private static final String TAG = "DoomScape";
@@ -164,12 +169,19 @@ public final class WadLibrary {
         return new Selection(file, id, id, displayName, metadata.maps, false);
     }
 
-    /** List valid imported IWADs in stable digest order. */
-    public static List<Entry> listImported(Context context) {
+    /** Offer saved and imported games together, keeping each original save path. */
+    public static List<Entry> listGames(Context context) {
         Context app = applicationContext(context);
         File directory = wadDirectory(app);
         File[] files = directory.listFiles();
         List<Entry> out = new ArrayList<>();
+        if (hasLegacyFreedoom(app)) {
+            try {
+                out.add(resolveDefault(app));
+            } catch (IOException ignored) {
+                // The user can repair this profile by importing the original file.
+            }
+        }
         if (files == null) return out;
         Arrays.sort(files, new Comparator<File>() {
             @Override
@@ -257,7 +269,7 @@ public final class WadLibrary {
                 if (archive != null) {
                     throw archiveError(archive);
                 }
-                throw new IOException("File is not a Doom IWAD; the WAD header must say IWAD.");
+                throw new IOException("Choose a standalone game file with an IWAD header.");
             }
 
             long lumpCount = unsignedIntLE(header, 4);
@@ -445,18 +457,32 @@ public final class WadLibrary {
         }
     }
 
+    private static boolean usesLegacyProfile(Context app, String id) {
+        if (!LEGACY_FREEDOOM_SHA256.equals(id)) return false;
+        String selected = selectedId(app);
+        // If an earlier import has its own saves, keep both profiles intact.
+        File importedUsers = new File(app.getFilesDir(), "iwad-users");
+        if (id.equals(selected) || importedFile(app, id).exists()
+                || new File(importedUsers, id).isDirectory()) return false;
+        // Only a previous install has this file, selection or save directory.
+        return hasLegacyFreedoom(app) || DEFAULT_ID.equals(selected)
+                || new File(app.getFilesDir(), "user").isDirectory();
+    }
+
     private static Entry publish(Context app, File temporary, String id,
                                  String displayName, Metadata metadata) throws IOException {
         synchronized (PUBLISH_LOCK) {
-            File target = importedFile(app, id);
+            boolean legacy = usesLegacyProfile(app, id);
+            File target = legacy ? legacyFreedoomFile(app) : importedFile(app, id);
             boolean exists = target.exists();
             if (exists && !target.isFile()) {
                 throw new IOException("The IWAD library path is occupied by something other than a file.");
             }
-            String resultName = hasStoredDisplayName(app, id) ? storedDisplayName(app, id) : displayName;
+            String resultName = legacy ? LEGACY_NAME
+                    : hasStoredDisplayName(app, id) ? storedDisplayName(app, id) : displayName;
             // Re-read the actual bytes here. Repair must detect even same-size damage.
             boolean repair = exists && !id.equals(sha256(target));
-            persistDisplayName(app, id, resultName);
+            if (!legacy) persistDisplayName(app, id, resultName);
             try {
                 if (repair) {
                     // Keep the damaged file for recovery. Linking leaves the old WAD in place
@@ -470,7 +496,8 @@ public final class WadLibrary {
                 throw new IOException("Could not atomically publish the validated Doom IWAD.", e);
             }
             rememberHash(target, id);
-            return new Entry(id, id, resultName, metadata.maps, false, repair);
+            return new Entry(legacy ? DEFAULT_ID : id, id, resultName, metadata.maps,
+                    legacy, repair || (legacy && !exists));
         }
     }
 
@@ -488,7 +515,7 @@ public final class WadLibrary {
         } catch (IOException e) {
             throw new IOException("Saved Freedoom data is damaged: " + e.getMessage(), e);
         }
-        return new Selection(file, DEFAULT_ID, digest, "Freedoom (saved from an earlier version)",
+        return new Selection(file, DEFAULT_ID, digest, LEGACY_NAME,
                 metadata.maps, true);
     }
 

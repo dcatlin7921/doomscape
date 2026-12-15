@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Make a local test APK. Always use a separate, local development key.
+# Make a local test APK or stop before signing for an external signing step.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 root=$PWD
 source_dir="$root/android/app/src/main"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 tools="$sdk/build-tools/36.0.0"
 platform="$sdk/platforms/android-36/android.jar"
 test -f "$platform" || { echo "Missing $platform" >&2; exit 1; }
+unsigned=false
+if [[ "${1:-}" == --unsigned ]]; then unsigned=true; shift; fi
 if (( $# == 0 )); then set -- x86_64 arm64-v8a; fi
 for abi in "$@"; do
     case "$abi" in x86_64|arm64-v8a) ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
@@ -34,7 +36,9 @@ python3 "$root/scripts/assets.py" assets
     --min-sdk-version 21 --target-sdk-version 36 --version-code "$code" --version-name "$version" resources.zip
 for abi in "$@"; do
     mkdir -p "lib/$abi"
-    cp "$root/build/$abi/libdoomscape.so" "lib/$abi/"
+    # Keep full symbols in the build tree, outside the APK.
+    strip=$(sed -n 's/^CMAKE_STRIP:FILEPATH=//p' "$root/build/$abi/CMakeCache.txt")
+    "$strip" --strip-unneeded -o "lib/$abi/libdoomscape.so" "$root/build/$abi/libdoomscape.so"
 done
 python3 - <<'PY'
 from pathlib import Path
@@ -52,6 +56,11 @@ with ZipFile("unsigned.apk", "a", ZIP_DEFLATED) as apk:
             raise ValueError("Missing " + asset)
 PY
 "$tools/zipalign" -P 16 4 unsigned.apk aligned.apk
+if "$unsigned"; then
+    "$tools/zipalign" -c -P 16 4 aligned.apk
+    echo "$work/aligned.apk"
+    exit 0
+fi
 key="$root/build/local-debug.p12"
 passfile="$root/build/local-debug.pass"
 # Keep a separate test identity in the ignored build directory.
