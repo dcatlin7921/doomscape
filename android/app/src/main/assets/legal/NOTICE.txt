@@ -1,0 +1,28 @@
+DoomScape · Credits
+
+DoomScape is an unofficial project independent of id Software and ZeniMax.
+DOOM is a trademark of id Software LLC. This build includes no game IWAD.
+You choose the game data on your device.
+
+AutoDoom was written by Ioan Chera, building on the Eternity Engine by
+James Haley and the Eternity contributors. The GLBSP-based code is by
+Andrew Apted. The engine uses the GNU GPL version 3 or later.
+See COPYING-eternity.txt, COPYING-EE and the included author lists.
+
+The desktop bridge and audio changes build on the work of slogonomo and
+the Live Doom contributors. DoomScape adds the Android integration,
+wallpaper controls and modifications to the bot and native runtime.
+
+Upstream engine
+https://github.com/ioan-chera/AutoDoom
+6a1d1839ee485b753c73e3405834472aca0b4c8f
+
+Source of the modified runtime and Android port (private development)
+https://github.com/dcatlin7921/doomscape
+
+SDL2, SDL_mixer and SDL_net include their zlib notices. The mixer
+contains Live Doom changes. libADLMIDI includes components under
+different licenses. See the attached third-party notices.
+
+Freedoom Phase 1 is an optional, user-supplied game. The Freedoom notice
+is included for reference. Freedoom does not endorse this project.

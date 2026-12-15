@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Make a local test APK. Always use a separate, local development key.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+source_dir="$root/android/app/src/main"
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+tools="$sdk/build-tools/36.0.0"
+platform="$sdk/platforms/android-36/android.jar"
+test -f "$platform" || { echo "Missing $platform" >&2; exit 1; }
+if (( $# == 0 )); then set -- x86_64 arm64-v8a; fi
+for abi in "$@"; do
+    case "$abi" in x86_64|arm64-v8a) ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
+    test -f "build/$abi/libdoomscape.so" || { echo "Run scripts/native.sh $abi first" >&2; exit 1; }
+done
+code=$(sed -n 's/^versionCode=//p' VERSION)
+version=$(sed -n 's/^versionName=//p' VERSION)
+[[ "$code" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+umask 077
+work=$(mktemp -d "$root/build/package.XXXXXXXX")
+cd "$work"
+mkdir classes dex lib
+cc -I"$root/runtime/src" -fsyntax-only "$root/src/offsets_check.c"
+cc -I"$root/runtime/src" "$root/src/gen_offsets.c" -o gen_offsets
+./gen_offsets > HeaderOffsets.java
+cmp HeaderOffsets.java "$source_dir/java/com/doomscape/wallpaper/HeaderOffsets.java"
+javac --release 8 -cp "$platform" -d classes \
+    "$source_dir"/java/com/doomscape/wallpaper/*.java "$source_dir"/java/org/libsdl/app/*.java
+jar cf classes.jar -C classes .
+"$tools/d8" --lib "$platform" --min-api 21 --output dex classes.jar
+python3 "$root/scripts/assets.py" assets
+"$tools/aapt2" compile --dir "$source_dir/res" -o resources.zip
+"$tools/aapt2" link -o unsigned.apk -I "$platform" -A assets --manifest "$source_dir/AndroidManifest.xml" \
+    --min-sdk-version 21 --target-sdk-version 36 --version-code "$code" --version-name "$version" resources.zip
+for abi in "$@"; do
+    mkdir -p "lib/$abi"
+    cp "$root/build/$abi/libdoomscape.so" "lib/$abi/"
+done
+python3 - <<'PY'
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+with ZipFile("unsigned.apk", "a", ZIP_DEFLATED) as apk:
+    for dex in Path("dex").glob("*.dex"):
+        apk.write(dex, dex.name)
+    for so in Path("lib").glob("*/*.so"):
+        apk.write(so)
+    for path in apk.namelist():
+        if path.lower().endswith((".wad", ".iwad", ".pk3")) or "private-game-data" in path:
+            raise ValueError("Unexpected game data in " + path)
+    for asset in ("base/root.edf", "base/doom/eternity.pke", "legal/NOTICE.txt", "legal/COPYING-EE"):
+        if not apk.getinfo("assets/" + asset).file_size:
+            raise ValueError("Missing " + asset)
+PY
+"$tools/zipalign" -P 16 4 unsigned.apk aligned.apk
+key="$root/build/local-debug.p12"
+passfile="$root/build/local-debug.pass"
+# Keep a separate test identity in the ignored build directory.
+if [[ ! -e "$key" ]]; then
+    if [[ ! -e "$passfile" ]]; then
+        python3 -c 'import secrets; print(secrets.token_hex(24))' > "$passfile"
+    fi
+    keytool -genkeypair -keystore "$key" -storetype PKCS12 -storepass:file "$passfile" -alias local-test \
+        -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=DoomScape Local Test" -noprompt
+fi
+apk="DoomScape-$version-$code-local.apk"
+"$tools/apksigner" sign --ks "$key" --ks-pass "file:$passfile" --out "$apk" aligned.apk
+"$tools/apksigner" verify "$apk"
+"$tools/zipalign" -c -P 16 4 "$apk"
+badging=$("$tools/aapt2" dump badging "$apk")
+grep -F "versionCode='$code' versionName='$version'" <<<"$badging"
+echo "$work/$apk"

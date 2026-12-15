@@ -1,0 +1,7 @@
+{
+  "autodoom": ["ioan-chera/AutoDoom", "6a1d1839ee485b753c73e3405834472aca0b4c8f"],
+  "autodoom/adlmidi": ["Wohlstand/libADLMIDI", "e721728ef11dd97395853514c6ae44b05bd6e71c"],
+  "SDL2": ["libsdl-org/SDL", "c98c4fbff6d8f3016a3ce6685bf8f43433c3efcc"],
+  "SDL_mixer": ["libsdl-org/SDL_mixer", "171eb2d420d5643e4ee11514a06e04a41a463bbd"],
+  "SDL_net": ["libsdl-org/SDL_net", "669e75b84632e2c6cc5c65974ec9e28052cb7a4e"]
+}

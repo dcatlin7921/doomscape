@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.doomscape.wallpaper">
+
+    <uses-feature android:name="android.software.live_wallpaper" android:required="true" />
+
+    <!--
+      Package visibility (Android 11+).
+
+      Without this, queryIntentActivities() for ACTION_CHANGE_LIVE_WALLPAPER
+      returns an empty list even when the picker is present, because the platform
+      filters the results to packages the app has declared interest in. That made
+      the "is a picker available?" check report a false negative on every modern
+      device and disabled the app's primary action.
+
+      This declares intent, not access: it grants no permission and lets the app
+      see only the activity that handles the live-wallpaper change, which is the
+      one it needs to launch.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.service.wallpaper.CHANGE_LIVE_WALLPAPER" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".DoomScapeApp"
+        android:label="DoomScape"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:hasCode="true"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:label="DoomScape"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".WallpaperEditorActivity"
+            android:label="Edit wallpaper"
+            android:exported="false" />
+
+        <service
+            android:name=".DoomWallpaperService"
+            android:label="DoomScape"
+            android:permission="android.permission.BIND_WALLPAPER"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/wallpaper" />
+        </service>
+
+        <!--
+          Serves captured screenshots as content:// URIs.
+
+          Keep the provider private. The share intent grants temporary read
+          access to its one URI; grantUriPermissions allows that grant while
+          exported=false prevents general access to the provider.
+        -->
+        <provider
+            android:name=".ScreenshotProvider"
+            android:authorities="com.doomscape.wallpaper.shots"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!--
+          Serves diagnostic bundles so a report can be shared off the device.
+
+          Keep it private and grant temporary read access only to the URI
+          included in the share intent. grantUriPermissions permits those
+          explicit grants while exported=false prevents general access.
+
+          Separate from the screenshot provider on purpose: this one exposes log
+          and state files, and the screenshot provider's safety argument rests on
+          serving only images the app captured itself.
+        -->
+        <provider
+            android:name=".DiagProvider"
+            android:authorities="com.doomscape.wallpaper.diag"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <!-- Quick Settings tile: shows the current map and health. -->
+        <service
+            android:name=".DoomTileService"
+            android:label="@string/tile_label"
+            android:icon="@android:drawable/ic_media_play"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

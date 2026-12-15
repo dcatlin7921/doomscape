@@ -1,0 +1,242 @@
+//
+// The Eternity Engine
+// Copyright (C) 2018 James Haley et al.
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see http://www.gnu.org/licenses/
+//
+// Purpose: Main program, simply calls D_DoomMain high level loop
+// Authors: James Haley, Max Waine
+//
+
+#ifdef __APPLE__
+#include "SDL2/SDL.h"
+#include "SDL2_net/SDL_net.h"
+#include "SDL2_mixer/SDL_mixer.h"
+#else
+#include "SDL.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include "SDL_net.h"
+#include "SDL_mixer.h"
+#endif
+
+#include "../z_zone.h"
+#include "../doomdef.h"
+#include "../hal/i_platform.h"
+#include "../m_argv.h"
+#include "../d_main.h"
+#include "../i_system.h"
+
+#ifdef HAVE_XLOCALE_H
+#include <xlocale.h>
+#endif
+
+// main Tweaks for Windows Platforms
+#if (EE_CURRENT_PLATFORM == EE_PLATFORM_WINDOWS) && !defined(_WIN32_WCE)
+
+// haleyjd: we do not need SDL_main under Win32.
+#undef main
+
+// haleyjd 07/23/09:
+// For Visual Studio only, in release mode, rename this function to common_main
+// and use the main defined in i_w32main.c, which contains an exception handler.
+#if (EE_CURRENT_COMPILER == EE_COMPILER_MSVC) && !defined(_DEBUG)
+#define main common_main
+#endif
+
+// MaxW: Necessary for a specific check that seems to help with audio issues
+#include "../Win32/i_winversion.h"
+
+#endif // (EE_CURRENT_PLATFORM==EE_PLATFORM_WINDOWS)&&!defined(_WIN32_WCE)
+
+// SoM 3/11/2002: Disable the parachute for debugging.
+// haleyjd 07/06/04: changed to a macro to eliminate local variable
+// MaxW: 2017/10/14: SDL_INIT_NOPARACHUTE got removed
+// note: sound init is handled separately in i_sound.c
+
+#define INIT_FLAGS (SDL_INIT_VIDEO | SDL_INIT_JOYSTICK)
+
+#ifdef _DEBUG
+static void VerifySDLVersions();
+#endif
+
+int SDLIsInit;
+
+int main(int argc, char **argv)
+{
+   myargc = argc;
+   myargv = argv;
+
+#if (EE_CURRENT_PLATFORM == EE_PLATFORM_WINDOWS)
+   if(I_IsWindowsVistaOrHigher())
+      SDL_setenv("SDL_AUDIODRIVER", "wasapi", true);
+   else
+      SDL_setenv("SDL_AUDIODRIVER", "winmm", true);
+#endif
+
+#ifdef HAVE_XLOCALE_H
+   // We need to prevent any calling terminal from changing Eternity's locale
+   // Unconfirmed if needed in Windows. If so, it should be added there too.
+   uselocale(newlocale(LC_ALL_MASK, "C", NULL));
+#endif
+
+   // MaxW: 2017/09/16: Now prints the error on failure
+   // haleyjd 04/15/02: added check for failure
+   // ioanch: avoid loading SDL_VIDEO if -nodraw and -nosound are combined.
+   // FIXME: code duplication; the global booleans aren't assigned yet.
+   Uint32 initflags = (M_CheckParm("-nodraw") &&
+                       (M_CheckParm("-nosound") || (M_CheckParm("-nosfx") &&
+                                                    M_CheckParm("-nomusic")))) ?
+   SDL_INIT_JOYSTICK : SDL_INIT_VIDEO | SDL_INIT_JOYSTICK;
+#ifdef __ANDROID__
+   // The wallpaper has no gamepad and SDL's joystick init needs an
+   // Activity context for controller mappings; skip it entirely.
+   initflags = SDL_INIT_VIDEO;
+#endif
+   if(SDL_Init(initflags) == -1)
+   {
+      printf("Failed to initialize SDL library: %s\n", SDL_GetError());
+#ifdef __ANDROID__
+      __android_log_print(ANDROID_LOG_ERROR, "DoomScape", "SDL_Init failed: %s", SDL_GetError());
+#endif
+      return -1;
+   }
+
+   SDLIsInit = 1;
+
+#ifdef _DEBUG
+   // in debug builds, verify SDL versions are the same
+   VerifySDLVersions();
+#endif
+
+   D_DoomMain();
+
+   return 0;
+}
+
+#ifdef _DEBUG
+
+// error flags for VerifySDLVersions
+enum
+{
+   ERROR_SDL       = 0x01,
+   ERROR_SDL_MIXER = 0x02,
+   ERROR_SDL_NET   = 0x04,
+};
+
+//
+// VerifySDLVersions
+//
+// haleyjd 10/17/07: Tired of issues caused by the runtime version
+// differing from the compiled version of SDL libs, I am writing
+// this function to warn about such a thing.
+//
+static void VerifySDLVersions()
+{
+   SDL_version cv;       // compiled version
+   SDL_version lv = {}; // linked version
+   int error = 0;
+
+   // expected versions
+   // must update these when SDL is updated.
+   static SDL_version ex_vers[3] =
+   {
+      { 2, 0, 7 }, // SDL
+      { 2, 0, 2 }, // SDL_mixer
+      { 2, 0, 1 }, // SDL_net
+   };
+
+   // test SDL
+   SDL_VERSION(&cv);
+   SDL_GetVersion(&lv);
+
+   if(cv.major != lv.major || cv.minor != lv.minor || cv.patch != lv.patch)
+   {
+      error |= ERROR_SDL;
+      printf("WARNING: SDL linked and compiled versions do not match!\n"
+             "%d.%d.%d (compiled) != %d.%d.%d (linked)\n\n",
+             cv.major, cv.minor, cv.patch, lv.major, lv.minor, lv.patch);
+   }
+
+   if(lv.major != ex_vers[0].major || lv.minor != ex_vers[0].minor ||
+      lv.patch < ex_vers[0].patch)
+   {
+      error |= ERROR_SDL;
+      printf("WARNING: SDL linked version is not the expected version\n"
+             "%d.%d.%d (linked) != %d.%d.(%d+) (expected)\n",
+             lv.major, lv.minor, lv.patch,
+             ex_vers[0].major, ex_vers[0].minor, ex_vers[0].patch);
+   }
+
+   if(!(error & ERROR_SDL))
+      printf("DEBUG: Using SDL version %d.%d.%d\n",
+             lv.major, lv.minor, lv.patch);
+
+   // test SDL_mixer
+   SDL_MIXER_VERSION(&cv);
+   const SDL_version *lv2;
+   lv2 = Mix_Linked_Version();
+
+   if(cv.major != lv2->major || cv.minor != lv2->minor || cv.patch != lv2->patch)
+   {
+      error |= ERROR_SDL_MIXER;
+      printf("WARNING: SDL_mixer linked and compiled versions do not match!\n"
+             "%d.%d.%d (compiled) != %d.%d.%d (linked)\n\n",
+             cv.major, cv.minor, cv.patch, lv2->major, lv2->minor, lv2->patch);
+   }
+
+   if(lv2->major != ex_vers[1].major || lv2->minor != ex_vers[1].minor ||
+      lv2->patch < ex_vers[1].patch)
+   {
+      error |= ERROR_SDL_MIXER;
+      printf("WARNING: SDL_mixer linked version is not the expected version\n"
+             "%d.%d.%d (linked) != %d.%d.(%d+) (expected)\n",
+             lv2->major, lv2->minor, lv2->patch,
+             ex_vers[1].major, ex_vers[1].minor, ex_vers[1].patch);
+   }
+
+   if(!(error & ERROR_SDL_MIXER))
+      printf("DEBUG: Using SDL_mixer version %d.%d.%d\n",
+             lv2->major, lv2->minor, lv2->patch);
+
+   SDL_NET_VERSION(&cv);
+   lv2 = SDLNet_Linked_Version();
+
+   if(cv.major != lv2->major || cv.minor != lv2->minor || cv.patch != lv2->patch)
+   {
+      error |= ERROR_SDL_NET;
+      printf("WARNING: SDL_net linked and compiled versions do not match!\n"
+             "%d.%d.%d (compiled) != %d.%d.%d (linked)\n\n",
+             cv.major, cv.minor, cv.patch, lv2->major, lv2->minor, lv2->patch);
+   }
+
+   if(lv2->major != ex_vers[2].major || lv2->minor != ex_vers[2].minor ||
+      lv2->patch < ex_vers[2].patch)
+   {
+      error |= ERROR_SDL_NET;
+      printf("WARNING: SDL_net linked version is not the expected version\n"
+             "%d.%d.%d (linked) != %d.%d.(%d+) (expected)\n\n",
+             lv2->major, lv2->minor, lv2->patch,
+             ex_vers[2].major, ex_vers[2].minor, ex_vers[2].patch);
+   }
+
+   if(!(error & ERROR_SDL_NET))
+      printf("DEBUG: Using SDL_net version %d.%d.%d\n",
+             lv2->major, lv2->minor, lv2->patch);
+}
+#endif
+
+// EOF
+

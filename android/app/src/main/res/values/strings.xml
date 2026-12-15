@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DoomScape</string>
+    <string name="wallpaper_description">Watch AutoDoom play on your home screen. Open DoomScape to import your own Freedoom Phase 1 or Doom IWAD. Runs offline and pauses when hidden.</string>
+    <string name="tile_label">DoomScape</string>
+</resources>
