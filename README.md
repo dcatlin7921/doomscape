@@ -8,7 +8,7 @@ Build 62 includes the engine and Rook, a bot based on [Ioan Chera’s AutoDoom](
 
 <img src="docs/late-night-attic.png" width="250" alt="Rook playing Freedoom on a television in the Late-Night Attic scene"> <img src="docs/full-screen.png" width="250" alt="Freedoom running full-screen behind the Android home-screen icons">
 
-Both screenshots show [Freedoom Phase 1](android/app/src/main/assets/legal/COPYING-freedoom.txt) on an Android 16 emulator. Use **Edit wallpaper** to switch between Late-Night Attic and Full screen.
+Both screenshots show [Freedoom Phase 1](https://github.com/freedoom/freedoom/releases/tag/v0.13.0) on an Android 16 emulator. Use **Edit wallpaper** to switch between Late-Night Attic and Full screen. [Freedoom credits and license](android/app/src/main/assets/legal/COPYING-freedoom.txt)
 
 ## Install and set up
 
@@ -18,18 +18,20 @@ Download the APK above and open it on your device. If you already use a developm
 
 An IWAD is a standalone game data file. Choose one of these options.
 
-- **Free option** — Download [Freedoom 0.13.0](https://github.com/freedoom/freedoom/releases/tag/v0.13.0), extract the archive, and copy **`freedoom1.wad`** (Phase 1) to the phone’s Downloads folder.
+- **Free option** — Download **`freedoom-0.13.0.zip`** from the [Freedoom release](https://github.com/freedoom/freedoom/releases/tag/v0.13.0), extract the archive, and copy **`freedoom1.wad`** (Phase 1) to the phone’s Downloads folder.
 - **Classic Doom** — Copy **`DOOM.WAD`** from your own Doom or Ultimate Doom installation to Downloads. Keep your original file.
 
 After installing the app, open **DoomScape** and follow these steps.
 
 1. Tap **Import IWAD**. In Android’s file picker, open Downloads and choose the extracted `.wad` file. DoomScape selects your first game automatically.
-2. Tap **Set as wallpaper** and wait for the live preview. On the first run, Rook builds a navigation map. The preview may briefly say “engine stalled” while it loads.
+2. Tap **Set as wallpaper** and wait for the live preview. The Android picker describes Rook as AutoDoom. On the first run, Rook builds a navigation map. The preview may briefly say “engine stalled” while it loads.
 3. Choose **Set wallpaper → Home screen**.
 
 To add another game, use **Game data → Import IWAD**. Your current game stays selected until you tap **Choose game** and switch. DoomScape copies each file into private app storage and keeps a separate save for each game. Switching can require a checkpoint and restart.
 
 The importer accepts classic episode layouts with all nine maps in each episode (E1, E1–E3 or E1–E4), up to 128 MiB. Use a trusted game file. Freedoom Phase 2, Doom II, MAP01 games, PWAD add-ons and ZIP archives are unsupported.
+
+If you want to share a bug report, use **Preview diagnostics** first. Reports can contain your device model, game file paths and hashes, logs and crash details. **Share diagnostics** opens Android’s share sheet so you can choose the recipient.
 
 ## Build from source
 
