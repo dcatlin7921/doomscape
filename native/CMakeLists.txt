@@ -43,11 +43,10 @@ set(SDL2_NET_LIBRARY SDL2_net)
 set(ACSVM_NOFLAGS ON CACHE BOOL "" FORCE)
 set(ACSVM_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory(${ENGINE_ROOT}/acsvm ${CMAKE_BINARY_DIR}/acsvm)
-set(WITH_CPP_EXTRAS ON CACHE BOOL "" FORCE)
-add_subdirectory(${ENGINE_ROOT}/adlmidi ${CMAKE_BINARY_DIR}/adlmidi)
+# The Android entry point always uses -nosound. Omit optional music
+# decoders so their embedded instrument banks never enter the wallpaper.
 add_subdirectory(${ENGINE_ROOT}/zlib ${CMAKE_BINARY_DIR}/zlib)
 add_subdirectory(${ENGINE_ROOT}/libpng ${CMAKE_BINARY_DIR}/libpng)
-add_subdirectory(${ENGINE_ROOT}/snes_spc ${CMAKE_BINARY_DIR}/snes_spc)
 
 # Compile the engine's source files directly into a static library
 set(ENGINE_SRC ${ENGINE_ROOT}/source)
@@ -70,12 +69,10 @@ target_include_directories(doomengine PRIVATE
     ${ENGINE_SRC}/hal ${ENGINE_SRC}/gl ${ENGINE_SRC}/sdl
     ${ENGINE_SRC}/autodoom ${ENGINE_SRC}/autodoom/glbsp ${ENGINE_SRC}/linux
     ${ENGINE_ROOT}/acsvm ${ENGINE_ROOT}/libpng ${ENGINE_ROOT}/zlib
-    ${ENGINE_ROOT}/adlmidi/include
     ${SDL2_ROOT}/include)
 target_compile_definitions(doomengine PRIVATE
-    -DR_LINKEDPORTALS -D_SDL_VER -D_CONSOLE -DHAVE_SPCLIB -DHAVE_ADLMIDILIB
-    -DLINUX)
-target_link_libraries(doomengine PUBLIC SDL2-static SDL2_mixer SDL2_net acsvm png_static snes_spc ADLMIDI_static android log EGL GLESv2)
+    -DR_LINKEDPORTALS -D_SDL_VER -D_CONSOLE -DLINUX)
+target_link_libraries(doomengine PUBLIC SDL2-static SDL2_mixer SDL2_net acsvm png_static android log EGL GLESv2)
 
 # JNI shared library for the Android app
 add_library(doomscape SHARED

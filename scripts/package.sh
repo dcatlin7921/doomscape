@@ -47,11 +47,18 @@ with ZipFile("unsigned.apk", "a", ZIP_DEFLATED) as apk:
     for dex in Path("dex").glob("*.dex"):
         apk.write(dex, dex.name)
     for so in Path("lib").glob("*/*.so"):
+        # Reject stale native binaries from before the Android music libraries
+        # were disabled. Their compiled-in banks are not separate WAD files.
+        binary = so.read_bytes()
+        if any(marker in binary for marker in (b"adl_getBankNames", b"DMX (Doom 2)", b"SNES_SPC")):
+            raise ValueError(f"Unexpected music library in {so}. Rebuild with scripts/native.sh.")
         apk.write(so)
     for path in apk.namelist():
         if path.lower().endswith((".wad", ".iwad", ".pk3")) or "private-game-data" in path:
             raise ValueError("Unexpected game data in " + path)
-    for asset in ("base/root.edf", "base/doom/eternity.pke", "legal/NOTICE.txt", "legal/COPYING-EE"):
+    for asset in ("base/root.edf", "base/doom/eternity.pke", "legal/NOTICE.txt", "legal/COPYING-EE",
+                  "legal/COPYING-eternity.txt", "legal/LICENSE.LGPL-2.1.txt",
+                  "legal/LICENSE-libpng.txt", "legal/LICENSE-zlib.txt"):
         if not apk.getinfo("assets/" + asset).file_size:
             raise ValueError("Missing " + asset)
 PY

@@ -1,10 +1,20 @@
-# DoomScape
+# DoomScape · Android live wallpaper
 
-An offline Android live wallpaper. **Rook**, our version of AutoDoom, explores a level in real time behind your home-screen icons. You can choose the campaign, adjust the view, and put the action inside one of six illustrated rooms. The engine pauses when the wallpaper is hidden.
+Watch **Rook** explore a level, fight monsters and find secrets behind your home-screen icons. Choose a campaign, adjust the view or put the action inside one of six illustrated rooms. The game runs silently, pauses when hidden and saves progress on your device.
 
-**Build 62 (1.12.0)** includes the engine and Rook. You only import a game file. The app has no network permission, bot downloader or bundled game IWAD.
+**[Download DoomScape 1.12.0 for Android](https://github.com/dcatlin7921/doomscape/releases/download/v1.12.0/DoomScape-1.12.0.apk)** · [Release notes and SHA-256](https://github.com/dcatlin7921/doomscape/releases/tag/v1.12.0) · [Build from source](#build-from-source)
 
-## Add a game
+Build 62 includes the engine and Rook, a bot based on [Ioan Chera’s AutoDoom](https://github.com/ioan-chera/AutoDoom). **You supply one game file.** DoomScape works offline and requests no Android permissions.
+
+<img src="docs/late-night-attic.png" width="250" alt="Rook playing Freedoom on a television in the Late-Night Attic scene"> <img src="docs/full-screen.png" width="250" alt="Freedoom running full-screen behind the Android home-screen icons">
+
+Both screenshots show [Freedoom Phase 1](android/app/src/main/assets/legal/COPYING-freedoom.txt) on an Android 16 emulator. Use **Edit wallpaper** to switch between Late-Night Attic and Full screen.
+
+## Install and set up
+
+Use a 64-bit Android device with live wallpaper support (`arm64-v8a` or `x86_64`). The APK declares Android 5.0 as its minimum. The public build was tested on an Android 16 x86_64 emulator.
+
+Download the APK above and open it on your device. If you already use a development build, keep that installation for access to your saves. The public APK uses a different signing key and cannot update a development installation in place. Uninstalling erases app data.
 
 An IWAD is a standalone game data file. Choose one of these options.
 
@@ -14,18 +24,21 @@ An IWAD is a standalone game data file. Choose one of these options.
 After installing the app, open **DoomScape** and follow these steps.
 
 1. Tap **Import IWAD**. In Android’s file picker, open Downloads and choose the extracted `.wad` file. DoomScape selects your first game automatically.
-2. Tap **Set as wallpaper**, wait for the live preview, and choose **Set wallpaper → Home screen**.
-3. To add another game, use **Game data → Import IWAD**. Your current game stays selected until you tap **Choose game** and switch.
+2. Tap **Set as wallpaper** and wait for the live preview. On the first run, Rook builds a navigation map. The preview may briefly say “engine stalled” while it loads.
+3. Choose **Set wallpaper → Home screen**.
 
-DoomScape copies each file into private app storage. Each game has its own saved progress. Changing games during play can require a checkpoint and restart.
+To add another game, use **Game data → Import IWAD**. Your current game stays selected until you tap **Choose game** and switch. DoomScape copies each file into private app storage and keeps a separate save for each game. Switching can require a checkpoint and restart.
 
-**Upgrading from Build 61** — Install the matching signed update over the existing app. Keep your app data. Games already saved on the device appear under **Choose game**, including the earlier Freedoom profile. You only need to import a missing game. Reimporting the same file keeps its saved progress.
+The importer accepts classic episode layouts with all nine maps in each episode (E1, E1–E3 or E1–E4), up to 128 MiB. Use a trusted game file. Freedoom Phase 2, Doom II, MAP01 games, PWAD add-ons and ZIP archives are unsupported.
 
-This build accepts classic episode maps such as E1M1, with complete episodes and a 128 MiB import limit. Freedoom Phase 2, Doom II, MAP01 games, PWAD add-ons and ZIP archives are unsupported.
+## Build from source
 
-## Build a local test APK
+Use Linux with Git, tar, Make, a host C compiler, Python 3.11+, CMake 3.22+, JDK 17, Android SDK platform 36, Build Tools 36.0.0, Platform Tools and Android NDK r27b. The build needs neither a game IWAD nor access to a private repository.
 
-Use Linux with Git, tar, Make, a host C compiler, Python 3.11+, CMake 3.22+, JDK 17, Android SDK platform 36, Build Tools 36.0.0, Platform Tools and Android NDK r27b. No IWAD or private repository access is needed after cloning this project.
+- **Offline build** — Extract the [complete Build 62 source archive](https://github.com/dcatlin7921/doomscape/releases/download/v1.12.0/DoomScape-1.12.0-source.tar.gz) and open the extracted folder. Keep the prepared dependency sources in `build/engine/`.
+- **Git checkout** — Run `git clone --branch v1.12.0 https://github.com/dcatlin7921/doomscape.git` and then `cd doomscape`. The first build fetches [pinned upstream sources](runtime/sources.json). GitHub’s automatic source ZIP and tar.gz work the same way.
+
+Run these commands from the source folder. Adjust the SDK paths if needed.
 
 ```sh
 export ANDROID_HOME="$HOME/Android/Sdk"
@@ -34,34 +47,22 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
 ./scripts/package.sh
 ```
 
-The first command fetches the [pinned engine dependencies](runtime/sources.json) and compiles x86_64 and arm64-v8a. For a faster emulator build pass `x86_64` to both scripts. The packaging script verifies the frame layout, compiles the app, checks the APK signature and alignment, and prints the path to the local APK. Install it on a clean test device with `adb install /path/to/the-local.apk`.
+The scripts compile x86_64 and arm64-v8a, check the frame layout, verify the test signature and alignment, and print the APK path. For a faster emulator build, pass `x86_64` to both scripts. Install on a clean test device with `adb install /path/to/the-local.apk`.
 
 The generated test key is local to `build/`. This test package uses the original application ID and a separate signing key. Keep it on a clean device or emulator.
 
 For a signed update, run `./scripts/package.sh --unsigned` instead. Sign the printed aligned APK externally with the existing installation’s key. Use `apksigner verify --print-certs` to compare the old and new certificates and `zipalign -c -P 16 4` to verify the signed file. Keep signing material outside the repository. Reserve development keys for testing.
 
-## How the projects fit together
+## How it works
 
-[Android integration](android/app/src/main) owns the wallpaper service, file picker, settings and scene editor. The [native bridge](native/source) passes frames to the wallpaper. [DoomBot Evolution](https://github.com/dcatlin7921/doombot-evolution) owns the bot experiments and shared engine changes.
+The [Android app](android/app/src/main) handles the wallpaper service, file picker, settings and scene editor. The [native bridge](native/source) passes game frames to the wallpaper. The Android build omits the optional music decoders and their instrument banks.
 
-DoomScape carries a copy of the approved [runtime](runtime) pinned by [BOT_REVISION](BOT_REVISION). Rook retains **HI-NP12** on the original Ultimate Doom E1M3 with Nightmare, Soldier, Explore & Clear and adaptive difficulty off. Other settings use the regular bot. Experiments and training data stay in the bot repository. A new controller reaches the app only through a reviewed update.
+DoomScape includes the approved [Rook runtime](runtime), pinned by [BOT_REVISION](BOT_REVISION). Rook uses **HI-NP12** on the original Ultimate Doom E1M3 with Nightmare, Soldier, Explore & Clear and adaptive difficulty off. Other settings use the regular bot. Experiments and training data stay separate from the wallpaper.
 
-To check the pin with the two repositories side by side, run `./scripts/check-runtime.sh`. To adopt a reviewed runtime, start on a clean branch and replace `REVIEWED_COMMIT` below with the approved bot revision.
+Maintainers with a separate DoomBot Evolution checkout can compare every staged runtime file with the pinned revision using `./scripts/check-runtime.sh /path/to/doombot-evolution`. This check is optional for building the app.
 
-```sh
-bot=../doombot-evolution
-rev=$(git -C "$bot" rev-parse --verify 'REVIEWED_COMMIT^{commit}')
-git -C "$bot" archive "$rev" runtime | tar -x
-printf '%s\n' "$rev" > BOT_REVISION
-git add -- runtime BOT_REVISION
-./scripts/check-runtime.sh "$bot"
-git diff --cached --stat
-```
-
-The check compares every staged runtime file with the bot commit. If paths were retired, review them before proceeding. Build and test the wallpaper before committing an update.
-
-## Credits
+## License and credits
 
 [Ioan Chera](https://github.com/ioan-chera/AutoDoom) created AutoDoom on top of the [Eternity Engine](https://github.com/team-eternity/eternity) by James Haley, Stephen McGranahan and other contributors. The bridge and modified SDL_mixer build on [Live Doom by slogonomo and contributors](https://github.com/slogonomo/live-doom). DoomScape adds the Android port, wallpaper controls and modified bot behavior.
 
-The engine carries the [GNU GPL](licenses/COPYING) and [Eternity terms](licenses/COPYING-EE). See the [author lists and third-party notices](licenses) and [in-app credits](android/app/src/main/assets/legal/NOTICE.txt). This independent project is unaffiliated with id Software or ZeniMax.
+DoomScape is distributed under the [GNU GPL version 3 or later](LICENSE), with the [additional Eternity terms](licenses/COPYING-EE). Individual components retain their [licenses and credits](licenses). See the [in-app notices](android/app/src/main/assets/legal/NOTICE.txt) for details. This independent project is unaffiliated with id Software or ZeniMax.

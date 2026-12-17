@@ -17,12 +17,21 @@ Upstream engine
 https://github.com/ioan-chera/AutoDoom
 6a1d1839ee485b753c73e3405834472aca0b4c8f
 
-Source of the modified runtime and Android port (private development)
+Source and build instructions for the modified runtime and Android port
 https://github.com/dcatlin7921/doomscape
+The public Build 62 source is tagged v1.12.0. The combined program is
+distributed under the GNU GPL version 3 or later, without warranty.
+The original components retain their own notices and terms.
 
 SDL2, SDL_mixer and SDL_net include their zlib notices. The mixer
-contains Live Doom changes. libADLMIDI includes components under
-different licenses. See the attached third-party notices.
+contains Live Doom changes. The Android wallpaper runs without sound.
+The optional libADLMIDI and snes_spc decoders are not linked.
+
+ACSVM, Copyright (C) 2015-2017 David Hill, is used under the GNU
+Lesser General Public License 2.1. See LICENSE.LGPL-2.1.txt.
+See LICENSE-libpng.txt and LICENSE-zlib.txt for libpng and zlib.
+The Eternity archive includes Nash Muhandes's German Shepherd sprites
+under CC BY 3.0. See AUTHORS for the full credits and license link.
 
 Freedoom Phase 1 is an optional, user-supplied game. The Freedoom notice
 is included for reference. Freedoom does not endorse this project.

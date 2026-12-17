@@ -2694,7 +2694,8 @@ public class MainActivity extends Activity {
         String[] files = {"NOTICE.txt", "AUTHORS-AutoDoom", "AUTHORS", "COPYING-EE",
                           "COPYING-eternity.txt", "COPYING-freedoom.txt", "LICENSE-SDL2.txt",
                           "LICENSE-SDL_mixer.txt", "LICENSE-SDL_net.txt",
-                          "LICENSE-libADLMIDI.txt", "LICENSE.LGPL-2.1.txt"};
+                          "LICENSE-Live-Doom.txt", "LICENSE.LGPL-2.1.txt",
+                          "LICENSE-libpng.txt", "LICENSE-zlib.txt"};
         for (String name : files) {
             try (InputStream in = getAssets().open("legal/" + name)) {
                 byte[] buf = new byte[16384];

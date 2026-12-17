@@ -23,8 +23,12 @@ def copy(src, name):
 for scene in scenes:
     copy(assets / "wallpaper-scenes" / scene, "wallpaper-scenes/" + scene)
 for notice in sorted((assets / "legal").glob("*.txt")):
+    if notice.name == "COPYING-adlmidi.txt":
+        continue  # Only the shared desktop runtime uses the music decoder.
     copy(notice, "legal/" + notice.name)
 for notice in sorted((root / "licenses").iterdir()):
+    if notice.name == "LICENSE-libADLMIDI.txt":
+        continue
     copy(notice, "legal/" + notice.name)
 for source in [*base.glob("*.edf"), *(base / "doom").glob("*.edf")]:
     copy(source, Path("base") / source.relative_to(base))
