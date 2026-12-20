@@ -50,6 +50,11 @@ public final class HealthRules {
     /** How long without a beat before the engine counts as stalled. */
     public static final long STALE_MS = 5000L;
 
+    // DD_Init publishes a header before the bot has built its navigation map.
+    // DD_Export numbers actual images from 1. Bound the wait for image 1
+    // separately so a slow map cannot relax the watchdog during play.
+    static final long FIRST_FRAME_TIMEOUT_MS = 60000L;
+
     /**
      * A health value meaning "not known", for callers that could not read it.
      *
@@ -79,6 +84,13 @@ public final class HealthRules {
         if (writerIdleMs >= STALE_MS) return STALLED;
         if (health != HEALTH_UNKNOWN && health <= 0) return PAUSED;
         return RUNNING;
+    }
+
+    /** Frame zero is the initialized header before the first image. */
+    public static int stateOf(int suspended, long writerIdleMs, int health, long frame) {
+        if (suspended == 0 && frame == 0 && writerIdleMs >= 0
+                && writerIdleMs < FIRST_FRAME_TIMEOUT_MS) return STARTING;
+        return stateOf(suspended, writerIdleMs, health);
     }
 
     /** True when the engine is doing useful work right now. */

@@ -1386,7 +1386,10 @@ public class DoomWallpaperService extends WallpaperService
             boolean postFailed = false;
             long t0 = SystemClock.elapsedRealtime();
             try {
-                canvas = holder.lockCanvas();
+                // The Android 16 emulator retains a sync fence for each software
+                // post. Keep one renderer for the entire life of a surface.
+                canvas = Build.VERSION.SDK_INT >= 36
+                        ? holder.lockHardwareCanvas() : holder.lockCanvas();
                 long t1 = SystemClock.elapsedRealtime();
                 if (stageMs != null && stageMs.length > FrameTrace.STAGE_LOCK) {
                     stageMs[FrameTrace.STAGE_LOCK] = t1 - t0;
@@ -1631,12 +1634,19 @@ public class DoomWallpaperService extends WallpaperService
             } else if (!g.isEngineStarted()) {
                 detail = "waiting for the engine to start";
             } else {
-                long idle = g.getWriterIdleMs();
                 String err = g.getLastFrameError();
-                if (err != null && g.getLastFrameErrorAgeMs() > 10000) {
+                EngineHealth health = EngineHealth.observe(DoomWallpaperService.this,
+                        true, g.getStartRequestedAtMs(), err);
+                if (EngineFaults.hasExited()) {
+                    detail = "The engine stopped. Open DoomScape for details.";
+                } else if (health.state == EngineHealth.STARTING) {
+                    detail = health.describe();
+                } else if (err != null && g.getLastFrameErrorAgeMs() > 10000) {
                     detail = "no frames: " + err;
-                } else if (idle >= EngineHealth.STALE_MS) {
-                    detail = "engine stalled " + (idle / 1000) + "s";
+                } else if (health.state == EngineHealth.STALLED) {
+                    detail = "engine stalled " + (health.writerIdleMs / 1000) + "s";
+                } else if (health.state == EngineHealth.NO_HEADER) {
+                    detail = "Still waiting for frames. Open DoomScape for details.";
                 } else {
                     detail = "starting the engine...";
                 }

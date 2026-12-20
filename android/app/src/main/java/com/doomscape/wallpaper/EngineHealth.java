@@ -34,11 +34,8 @@ import android.content.SharedPreferences;
  * has — whether a start was requested, whether the header decodes — and the
  * fault accounting.
  *
- * Note on clocks: writer_beat_ms comes from the engine's CLOCK_MONOTONIC and is
- * compared against Android's elapsedRealtime. The two are not the same clock and
- * their absolute values are meaningless to each other; only the difference
- * within one device is meaningful, which is what {@link DoomGame#getWriterIdleMs}
- * returns.
+ * {@link DoomGame#getWriterIdleMs} compares CLOCK_MONOTONIC to uptimeMillis.
+ * Only the wait for the header uses elapsedRealtime on both sides.
  */
 public final class EngineHealth {
 
@@ -76,8 +73,9 @@ public final class EngineHealth {
      */
     public static final long STALE_MS = HealthRules.STALE_MS;
 
-    /** How long to wait for a first frame before calling startup failed. */
-    public static final long START_TIMEOUT_MS = 12000L;
+    // The first graphics initialization can take 20 seconds before DD_Init
+    // creates the header. Native exits are still reported immediately.
+    public static final long START_TIMEOUT_MS = 30000L;
 
     public final int state;
     /** Milliseconds since the writer's last beat, or -1 when unknown. */
@@ -112,7 +110,7 @@ public final class EngineHealth {
             case RUNNING:
                 return "Engine running.";
             case STARTING:
-                return "Starting the engine...";
+                return epoch < 0 ? "Starting the engine…" : "Rook is preparing your level…";
             case NOT_STARTED:
                 return "No frames yet: the engine has not started. "
                         + "Set the wallpaper to start it.";
@@ -174,10 +172,13 @@ public final class EngineHealth {
 
         DoomGame.Telemetry t = g.readTelemetry();
         if (t == null) {
-            // A header exists but will not decode. Distinguish "stale file" from
-            // "read failed" only as far as the evidence allows.
-            return new EngineHealth(haveFrame ? STALLED : NO_HEADER, idle, epoch,
-                    false, 0);
+            // A busy writer can span every read attempt. Its last beat still
+            // tells us whether it stopped, but no player stats are live here.
+            int state = haveFrame && idle >= 0
+                    ? HealthRules.stateOf(g.isAppSuspended() ? 1 : 0, idle,
+                            HealthRules.HEALTH_UNKNOWN)
+                    : NO_HEADER;
+            return new EngineHealth(state, idle, epoch, false, state == STALLED ? idle : 0);
         }
 
         /*
@@ -200,9 +201,11 @@ public final class EngineHealth {
          * cannot drift from it again. That copy checked staleness first and
          * labelled a hidden wallpaper "Stalled 900s ago".
          */
-        int state = HealthRules.stateOf(t.suspended, idle, t.health);
+        // Read frame number and heartbeat from the same writer sequence.
+        idle = t.writerIdleMs;
+        int state = HealthRules.stateOf(t.suspended, idle, t.health, t.frame);
         boolean live = HealthRules.isLive(state);
-        return new EngineHealth(state, idle, epoch, live, state == STALLED ? idle : 0);
+        return new EngineHealth(state, idle, t.epoch, live, state == STALLED ? idle : 0);
     }
 
     // ---- fault accounting and the crash-loop breaker ----------------------

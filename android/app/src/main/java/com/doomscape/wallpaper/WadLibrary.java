@@ -46,6 +46,12 @@ public final class WadLibrary {
             "7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d";
     private static final String LEGACY_NAME = "Freedoom Phase 1 (saved)";
     public static final long MAX_IMPORT_BYTES = 128L * 1024L * 1024L;
+    private static final String SUPPORTED_GAME_FILES =
+            "Import freedoom1.wad (Phase 1) or your own DOOM.WAD.";
+    private static final String SHORT_FILE =
+            "The file is too short to be a complete game. " + SUPPORTED_GAME_FILES;
+    private static final String FILE_TOO_LARGE =
+            "The file exceeds 128 MiB. " + SUPPORTED_GAME_FILES;
 
     private static final String TAG = "DoomScape";
     private static final String PREFS = "doomscape_wad_library";
@@ -250,9 +256,9 @@ public final class WadLibrary {
     static Metadata inspect(File file) throws IOException {
         if (file == null || !file.isFile()) throw new IOException("File is unavailable.");
         long length = file.length();
-        if (length < 12L) throw new IOException("File is too short to contain a WAD header.");
+        if (length < 12L) throw new IOException(SHORT_FILE);
         if (length > MAX_IMPORT_BYTES) {
-            throw new IOException("WAD exceeds the supported 128 MB size limit.");
+            throw new IOException(FILE_TOO_LARGE);
         }
 
         try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
@@ -260,8 +266,8 @@ public final class WadLibrary {
             raf.readFully(header);
             String magic = new String(header, 0, 4, "US-ASCII");
             if ("PWAD".equals(magic)) {
-                throw new IOException("PWAD add-on/mod files are not standalone Doom games. "
-                        + "Choose a Doom IWAD instead.");
+                throw new IOException("This PWAD is an add-on. DoomScape needs a standalone game. "
+                        + SUPPORTED_GAME_FILES);
             }
             if (!"IWAD".equals(magic)) {
                 String archive = archiveType(header, 12);
@@ -269,18 +275,21 @@ public final class WadLibrary {
                 if (archive != null) {
                     throw archiveError(archive);
                 }
-                throw new IOException("Choose a standalone game file with an IWAD header.");
+                throw new IOException("The file does not contain a standalone game (IWAD). "
+                        + SUPPORTED_GAME_FILES);
             }
 
             long lumpCount = unsignedIntLE(header, 4);
             long directoryOffset = unsignedIntLE(header, 8);
             if (lumpCount < 1 || lumpCount > MAX_LUMPS) {
-                throw new IOException("IWAD has an invalid lump count.");
+                throw new IOException("The game file has an invalid entry count. "
+                        + "Try a fresh copy of the original game file.");
             }
             long directoryBytes = lumpCount * 16L;
             if (directoryOffset < 12L || directoryOffset > length
                     || directoryBytes > length - directoryOffset) {
-                throw new IOException("IWAD directory is outside the file bounds.");
+                throw new IOException("The game file has a damaged directory. "
+                        + "Try a fresh copy of the original game file.");
             }
 
             Map<String, Boolean> episodeLevels = new HashMap<>();
@@ -297,10 +306,12 @@ public final class WadLibrary {
                 if (lumpSize > 0) {
                     if (filePosition < 12L || filePosition > directoryOffset
                             || lumpSize > directoryOffset - filePosition) {
-                        throw new IOException("IWAD contains a lump outside the data region.");
+                        throw new IOException("The game file points to data outside its bounds. "
+                                + "Try a fresh copy of the original game file.");
                     }
                 } else if (filePosition > directoryOffset) {
-                    throw new IOException("IWAD contains an invalid empty lump entry.");
+                    throw new IOException("The game file has a damaged empty entry. "
+                            + "Try a fresh copy of the original game file.");
                 }
                 String lumpName = decodeLumpName(entry, 8);
                 if (lumpName.isEmpty()) continue;
@@ -318,19 +329,20 @@ public final class WadLibrary {
             if (current != null) episodeLevels.put(current.name, current.isPlayable());
 
             if (hasNumberedMap) {
-                throw new IOException("Doom II-style MAP## IWADs are not supported in this build. "
-                        + "Choose a Doom or Ultimate Doom IWAD with E1M1-style episodes.");
+                throw new IOException("MAP01-style games such as Doom II and Freedoom Phase 2 "
+                        + "are unsupported. " + SUPPORTED_GAME_FILES);
             }
             if (allNames.contains("ADVISOR") && allNames.contains("TINTTAB")
                     && allNames.contains("SNDCURVE")) {
-                throw new IOException("This is a Raven-game IWAD (such as Heretic), not Doom. "
-                        + "Only Doom/Ultimate Doom episode IWADs are supported.");
+                throw new IOException("The Heretic game format is unsupported. "
+                        + SUPPORTED_GAME_FILES);
             }
             if (!hasMinimum(allLumpSizes, "PLAYPAL", 768L)
                     || !hasMinimum(allLumpSizes, "COLORMAP", 256L)
                     || !hasMinimum(allLumpSizes, "PNAMES", 4L)
                     || !hasMinimum(allLumpSizes, "TEXTURE1", 4L)) {
-                throw new IOException("IWAD is missing core Doom palette or texture lumps.");
+                throw new IOException("The file is missing required Doom colors or textures. "
+                        + SUPPORTED_GAME_FILES);
             }
 
             List<String> maps = validateEpisodes(episodeLevels);
@@ -360,8 +372,8 @@ public final class WadLibrary {
             if (present > 0) {
                 sawAny = true;
                 if (present != 9 || !allPlayable) {
-                    throw new IOException("Episode E" + episode
-                            + " is incomplete or missing playable core map lumps.");
+                    throw new IOException("Episode E" + episode + " is incomplete. "
+                            + SUPPORTED_GAME_FILES);
                 }
                 complete[episode] = true;
             }
@@ -370,24 +382,28 @@ public final class WadLibrary {
             if (!isEpisodeMap(label)) continue;
             int episode = label.charAt(1) - '0';
             if (episode < 1 || episode > 4) {
-                throw new IOException("IWAD contains unsupported episode labels outside E1-E4.");
+                throw new IOException("The file has an unsupported episode outside E1–E4. "
+                        + SUPPORTED_GAME_FILES);
             }
         }
         if (!sawAny || !complete[1]) {
-            throw new IOException("IWAD has no complete playable E1M1-E1M9 Doom episode.");
+            throw new IOException("The file is missing a complete first Doom episode (E1M1–E1M9). "
+                    + SUPPORTED_GAME_FILES);
         }
 
         int episodeCount = 1;
         if (complete[2] || complete[3] || complete[4]) {
             if (!complete[2] || !complete[3]) {
-                throw new IOException("Doom episodes must be complete and contiguous from E1.");
+                throw new IOException("Doom episodes must be complete and in sequence from E1. "
+                        + SUPPORTED_GAME_FILES);
             }
             episodeCount = 3;
             if (complete[4]) episodeCount = 4;
         }
         for (int episode = episodeCount + 1; episode <= 4; episode++) {
             if (complete[episode]) {
-                throw new IOException("Doom episodes must be complete and contiguous from E1.");
+                throw new IOException("Doom episodes must be complete and in sequence from E1. "
+                        + SUPPORTED_GAME_FILES);
             }
         }
 
@@ -428,7 +444,7 @@ public final class WadLibrary {
                 while ((n = in.read(buffer)) != -1) {
                     if (n == 0) continue;
                     if (copied > MAX_IMPORT_BYTES - n) {
-                        throw new IOException("Selected file exceeds the supported 128 MB limit.");
+                        throw new IOException(FILE_TOO_LARGE);
                     }
                     if (prefixLength < prefix.length) {
                         int take = Math.min(n, prefix.length - prefixLength);
@@ -444,7 +460,7 @@ public final class WadLibrary {
                 out.flush();
                 out.getFD().sync();
             }
-            if (copied < 12L) throw new IOException("Selected file is too short to be a WAD.");
+            if (copied < 12L) throw new IOException(SHORT_FILE);
 
             Metadata metadata = inspect(temporary);
             String id = toHex(digest.digest());
@@ -737,8 +753,8 @@ public final class WadLibrary {
     }
 
     private static IOException archiveError(String archive) {
-        return new IOException("Unsupported " + archive + " archive. DoomScape imports plain "
-                + "Doom IWAD files only; extract the IWAD before importing.");
+        return new IOException("The selected file is a " + archive + " archive. Extract it, then "
+                + "import freedoom1.wad (Phase 1) or your own DOOM.WAD.");
     }
 
     private static void closeQuietly(InputStream in) {

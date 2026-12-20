@@ -200,7 +200,7 @@ public final class DoomGame {
     private String socketPath;
     private RandomAccessFile frameFile;
     private FileChannel frameChannel;
-    private MappedByteBuffer frameBuffer;
+    private volatile MappedByteBuffer frameBuffer;
     /** Last stable image published to readers. */
     private Bitmap frameBitmap;
     /** Reusable copy target; never visible until its sequence check passes. */
@@ -290,10 +290,8 @@ public final class DoomGame {
     /**
      * The engine state the app most recently decided on.
      *
-     * A resume retries for up to ten seconds; without this, a pause arriving
-     * during that window would be queued behind it and the engine would keep
-     * running (or keep being woken) until the retry gave up. Checked inside the
-     * loop so a superseded resume abandons promptly.
+     * A pause must interrupt startup and resume retries even when the control
+     * queue is busy waiting for the first level.
      */
     private volatile boolean wantRunning = false;
 
@@ -773,24 +771,27 @@ public final class DoomGame {
 
     /** Send "pause 0" to the engine, retrying until the socket is ready. */
     private void resumeEngine() {
-        if (wadSwitchInProgress) return;
-        wantRunning = true;
-        for (int i = 0; i < 40 && !stopping; i++) {
-            /*
-             * A pause decided while this retry is in flight wins. Without this
-             * the retry would keep issuing `pause 0` every 250 ms for up to ten
-             * seconds after the app had already decided the engine should stop —
-             * the wallpaper fighting its own most recent instruction.
-             */
-            if (wadSwitchInProgress) return;
+        synchronized (lock) {
+            if (wadSwitchInProgress || !screenOn || viewers.count() == 0) return;
+            wantRunning = true;
+        }
+        for (int attempts = 0; attempts < 40 && !stopping; ) {
+            if (wadSwitchInProgress || DoomEngine.nativeEngineHasExited()) return;
             if (!wantRunning) {
                 DiagLog.i(TAG, "resume abandoned: superseded by a pause ("
                         + lastPauseReason + ")");
                 return;
             }
+            // The bridge publishes one paused image before play. A cold map
+            // can take longer than all 40 command retries. Wait for that image
+            // without sending commands into a socket nobody is servicing yet.
+            long age = SystemClock.elapsedRealtime() - startRequestedAtMs;
+            boolean loading = age < EngineHealth.START_TIMEOUT_MS
+                    + HealthRules.FIRST_FRAME_TIMEOUT_MS && peekFrameId() <= 0;
+            if (!loading) attempts++;
             // A new world and a restored checkpoint both start suspended.
             // Confirm the saved goal and adaptive mode before the first bot tic.
-            if (applyPendingLevelAction() && restoreBotSettings()
+            if (!loading && applyPendingLevelAction() && restoreBotSettings()
                     && wantRunning && !wadSwitchInProgress && sendCommand("pause 0\n")) {
                 DiagLog.i(TAG, "engine resumed (was paused for: " + lastPauseReason + ")");
                 lastResumeMs = SystemClock.elapsedRealtime();
@@ -1428,17 +1429,27 @@ public final class DoomGame {
         closeFrameFile();
     }
 
-    /** Open the frame file if present. Safe to call repeatedly. */
-    private boolean openFrameFile() {
-        if (frameBuffer != null) return true;
+    // A game switch or update can leave the previous process's frame on disk.
+    // Keep the mapping so DD_Init can refresh it, but do not display or judge
+    // that old writer while this process is starting its own engine.
+    private boolean currentWriter(MappedByteBuffer buffer) {
+        return !engineStarted || buffer.getInt(HeaderOffsets.PID) == android.os.Process.myPid();
+    }
+
+    // The renderer and the resume task may see the first file together.
+    // Serialize ownership of the file and channel, including failed opens.
+    private synchronized boolean openFrameFile() {
+        MappedByteBuffer existing = frameBuffer;
+        if (existing != null) return currentWriter(existing);
         File f = new File(DoomEngine.getAppContext().getFilesDir(), "doom_frame.bin");
         if (!f.exists()) return false;
         try {
             frameFile = new RandomAccessFile(f, "r");
             frameChannel = frameFile.getChannel();
-            frameBuffer = frameChannel.map(FileChannel.MapMode.READ_ONLY, 0, FILE_SIZE);
-            frameBuffer.order(ByteOrder.LITTLE_ENDIAN);
-            return true;
+            MappedByteBuffer mapped = frameChannel.map(FileChannel.MapMode.READ_ONLY, 0, FILE_SIZE);
+            mapped.order(ByteOrder.LITTLE_ENDIAN);
+            frameBuffer = mapped;
+            return currentWriter(mapped);
         } catch (IOException e) {
             DiagLog.w(TAG, "openFrameFile failed", e);
             closeFrameFile();
@@ -1446,7 +1457,7 @@ public final class DoomGame {
         }
     }
 
-    private void closeFrameFile() {
+    private synchronized void closeFrameFile() {
         try {
             if (frameChannel != null) frameChannel.close();
         } catch (IOException ignored) {}
@@ -1657,6 +1668,8 @@ public final class DoomGame {
             int w = buf.getInt(OFF_WIDTH);
             int h = buf.getInt(OFF_HEIGHT);
             int stride = buf.getInt(OFF_STRIDE);
+            // DD_Init has published the header but no pixels yet.
+            if (frame == 0 && w == 0 && h == 0 && stride == 0) return DrawOutcome.FAILED;
             int pan = buf.getInt(OFF_PIXEL_ASPECT_NUM);
             int pad = buf.getInt(OFF_PIXEL_ASPECT_DEN);
             if (w <= 0 || h <= 0 || w > MAX_W || h > MAX_H || stride != w * 4) {
@@ -2063,6 +2076,7 @@ public final class DoomGame {
                     continue;
                 }
                 Telemetry t = new Telemetry();
+                t.frame = buf.getLong(OFF_FRAME);
                 t.health = buf.getInt(OFF_HEALTH);
                 t.armor = buf.getInt(OFF_ARMOR);
                 t.levelTime = buf.getInt(OFF_LEVELTIME);
@@ -2169,6 +2183,7 @@ public final class DoomGame {
 
     /** Snapshot of the game state exported in the frame header. */
     public static final class Telemetry {
+        public long frame;
         public int health, armor, levelTime, kills, items, secrets;
         /** Monotonic engine tic count, used to confirm simulation actually ran. */
         public long tic;

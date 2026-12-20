@@ -19,7 +19,7 @@ https://github.com/ioan-chera/AutoDoom
 
 Source and build instructions for the modified runtime and Android port
 https://github.com/dcatlin7921/doomscape
-The public Build 62 source is tagged v1.12.0. The combined program is
+The public Build 63 source is tagged v1.12.1. The combined program is
 distributed under the GNU GPL version 3 or later, without warranty.
 The original components retain their own notices and terms.
 

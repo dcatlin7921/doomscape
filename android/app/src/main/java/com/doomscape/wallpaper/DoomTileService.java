@@ -61,6 +61,7 @@ public class DoomTileService extends TileService {
         int levelTime;
         int paused;
         int suspended;
+        long frame;
         long writerIdleMs = -1;
         long epoch = -1;
         boolean valid;
@@ -151,13 +152,15 @@ public class DoomTileService extends TileService {
                     ? "Not started - tap to open settings"
                     : "Not the wallpaper - tap to set it");
         } else {
-            final int state = HealthRules.stateOf(s.suspended, s.writerIdleMs, s.health);
+            final int state = HealthRules.stateOf(s.suspended, s.writerIdleMs, s.health, s.frame);
             boolean live = HealthRules.isLive(state);
 
             tile.setState(live ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
             tile.setLabel(s.map.isEmpty() ? "DoomScape" : s.map);
 
-            if (state == HealthRules.SUSPENDED) {
+            if (state == HealthRules.STARTING) {
+                setSubtitle(tile, "Preparing level…");
+            } else if (state == HealthRules.SUSPENDED) {
                 // The beat is stopped because the app stopped it. Say which,
                 // and keep the last known health readable without implying it
                 // is current.
@@ -244,6 +247,7 @@ public class DoomTileService extends TileService {
                 s.levelTime = buf.getInt(OFF_LEVELTIME);
                 s.paused = buf.getInt(OFF_PAUSED);
                 s.suspended = buf.getInt(OFF_SUSPENDED);
+                s.frame = buf.getLong(OFF_FRAME);
                 s.epoch = buf.getInt(OFF_EPOCH) & 0xFFFFFFFFL;
                 long beat = buf.getInt(OFF_WRITER_BEAT_MS) & 0xFFFFFFFFL;
                 if (beat != 0) {

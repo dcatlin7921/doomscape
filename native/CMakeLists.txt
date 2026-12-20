@@ -40,6 +40,11 @@ set(SDL2_NET_INCLUDE_DIR ${SDL_NET_ROOT})
 set(SDL2_NET_LIBRARY SDL2_net)
 
 # Vendored libraries
+# CMake 4 dropped pre-3.5 policy compatibility. The pinned ACSVM and
+# compression sources still declare older minimum versions.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.0 AND NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
 set(ACSVM_NOFLAGS ON CACHE BOOL "" FORCE)
 set(ACSVM_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory(${ENGINE_ROOT}/acsvm ${CMAKE_BINARY_DIR}/acsvm)

@@ -13,6 +13,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.method.LinkMovementMethod;
+import android.text.style.URLSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -303,6 +307,7 @@ public class MainActivity extends Activity {
         setupHelp = new TextView(this);
         setupHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         setupHelp.setTextColor(MUTED);
+        setupHelp.setLinkTextColor(HEADING);
         setupHelp.setPadding(0, dp(4), 0, 0);
         setupCard.addView(setupHelp);
 
@@ -1920,7 +1925,7 @@ public class MainActivity extends Activity {
 
         // A startup that failed outright is more specific than the state alone.
         EngineHealth h = currentHealth();
-        if (h.state == EngineHealth.STARTING || h.state == EngineHealth.NO_HEADER) {
+        if (h.state == EngineHealth.NO_HEADER) {
             String err = g.getLastFrameError();
             if (err != null) {
                 long age = g.getLastFrameErrorAgeMs();
@@ -2446,6 +2451,10 @@ public class MainActivity extends Activity {
     private void refreshSetupCard() {
         if (setupStatus == null || setupButton == null) return;
 
+        boolean needsGame = !extracting && !selectedWadIsAvailable();
+        boolean saved = needsGame && hasSavedGames();
+        setupHelp.setMovementMethod(needsGame && !saved ? LinkMovementMethod.getInstance() : null);
+
         if (extracting) {
             setupStatus.setText("Preparing engine resources…");
             setupHelp.setText("DoomScape copies the engine resources to app storage once.");
@@ -2466,12 +2475,10 @@ public class MainActivity extends Activity {
         int binding = WallpaperBinding.state(this);
         boolean bound = binding == WallpaperBinding.BOUND;
 
-        if (!selectedWadIsAvailable()) {
-            boolean saved = hasSavedGames();
+        if (needsGame) {
             setupStatus.setText(saved ? "Choose a game to continue." : "Add a game to get started.");
             setupHelp.setText(saved ? "Each game keeps its own progress."
-                    : "Save a game’s .wad file to Downloads, then import it here. "
-                      + "Rook is built in and plays offline.");
+                    : firstRunGameHelp());
             setupButton.setText(wadOperationInProgress ? "Checking game…"
                     : saved ? "Choose game" : "Import IWAD");
         } else if (!engineResourcesReady()) {
@@ -2492,6 +2499,19 @@ public class MainActivity extends Activity {
             setupHelp.setText("Nothing to do. Everything below is optional.");
             setupButton.setText("Set as wallpaper again");
         }
+    }
+
+    private static CharSequence firstRunGameHelp() {
+        String intro = "Download freedoom-0.13.0.zip from the ";
+        String release = "Freedoom release";
+        SpannableString help = new SpannableString(intro + release
+                + " and extract freedoom1.wad (Phase 1). Or copy DOOM.WAD from your own "
+                + "Doom or Ultimate Doom installation.\n"
+                + "Put the .wad file in Downloads, then tap Import IWAD and select it.");
+        int start = intro.length();
+        help.setSpan(new URLSpan("https://github.com/freedoom/freedoom/releases/tag/v0.13.0"),
+                start, start + release.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return help;
     }
 
     /** Show the repair card only when the wallpaper was ours and no longer is. */
