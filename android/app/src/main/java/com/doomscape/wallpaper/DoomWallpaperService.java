@@ -527,20 +527,6 @@ public class DoomWallpaperService extends WallpaperService
         // Event feed. The watcher polls the header and turns counter deltas
         // into lines; the engine only renders what it is handed.
         private final TelemetryWatcher watcher = new TelemetryWatcher();
-        /**
-         * The process-wide stats ledger, NOT one per Engine.
-         *
-         * Android gives the preview and the applied wallpaper an Engine each,
-         * and both poll the same header. With an accumulator apiece, one kill
-         * was added to the lifetime total twice — the v1.8.9 gate clause "two
-         * viewers count stats once". Ownership is the fix: every Engine feeds
-         * the same accumulator, and the accumulator's own lock makes a flush
-         * from one Engine and a sample from the other safe.
-         *
-         * The per-Engine state that genuinely IS per-viewer — the feed lines
-         * and the presentation counters — stays where it is.
-         */
-        private final Stats.Accumulator stats = Stats.ledger();
         private final java.util.List<TelemetryWatcher.Event> feedLines =
                 new java.util.ArrayList<>(4);
         private final Paint feedPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -914,8 +900,6 @@ public class DoomWallpaperService extends WallpaperService
                 feedLines.add(event);
                 while (feedLines.size() > 4) feedLines.remove(0);
             });
-            // Stats rides the same poll: one header read feeds both.
-            watcher.setSampleListener(stats::onSample);
             refreshOverlayFlags();
             refreshWallpaperScene();
         }
@@ -1008,11 +992,14 @@ public class DoomWallpaperService extends WallpaperService
             if (isVisible) wallpaperFps.reset();
             else rememberWallpaperFps();
             if (isVisible) {
+                // An application via Android's picker need never resume MainActivity.
+                if (!isPreview() && !WallpaperBinding.wasEverApplied(DoomWallpaperService.this)) {
+                    WallpaperBinding.confirmApplied(DoomWallpaperService.this);
+                }
                 refreshWallpaperScene();
                 prepareAndAttach();
             } else {
                 handler.removeCallbacks(frameTick);
-                watcher.stop();
                 /*
                  * Report the window before it is discarded: these are the only
                  * numbers that say whether the loop presented what the engine
@@ -1034,7 +1021,6 @@ public class DoomWallpaperService extends WallpaperService
                     // having to catch the moment the wallpaper was hidden.
                     LastPresentationWindow.set(summary);
                 }
-                stats.flush();
                 GameDataPreparation.removeListener(preparationListener);
                 preparingFirstRun = false;
                 detachFromGame();
@@ -1043,12 +1029,10 @@ public class DoomWallpaperService extends WallpaperService
 
         @Override
         public void onDestroy() {
-            watcher.stop();
             rememberWallpaperFps();
             handler.removeCallbacks(wallpaperSceneRefresh);
             handler.removeCallbacks(wallpaperSceneInvalidation);
             handler.removeCallbacks(thermalRecoveryCheck);
-            stats.flush();
             GameDataPreparation.removeListener(preparationListener);
             preparingFirstRun = false;
             detachFromGame();
@@ -1745,6 +1729,7 @@ public class DoomWallpaperService extends WallpaperService
 
         private void detachFromGame() {
             if (!attachedToGame) return;
+            watcher.stop();
             attachedToGame = false;
             ViewerDisplaySettings.remove(this);
             DoomGame.get().detach(this);

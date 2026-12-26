@@ -2,7 +2,6 @@ package com.doomscape.wallpaper;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.WallpaperManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Color;
@@ -13,18 +12,27 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.SpannableString;
 import android.text.Spanned;
+import android.text.TextWatcher;
 import android.text.method.LinkMovementMethod;
 import android.text.style.URLSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.Button;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ProgressBar;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -39,7 +47,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -50,6 +63,9 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String TAG = "DoomScape";
     private static final int REQUEST_IWAD_DOCUMENT = 0x5741;
+    private static final String DIAGNOSTICS_CONTENT =
+            "Diagnostics may include your device model, game file names, paths and hashes, "
+                    + "app settings, logs, and crash details. Review them before sharing.";
     private static final Handler WAD_UI = new Handler(Looper.getMainLooper());
     private static final ExecutorService WAD_IMPORT_EXECUTOR =
             Executors.newSingleThreadExecutor(r -> {
@@ -83,14 +99,16 @@ public class MainActivity extends Activity {
         final String selectedId;
         final String selectedName;
         final String selectedError;
+        final WadLibrary.Selection selection;
         final List<WadLibrary.Entry> games;
 
         WadUiSnapshot(String selectedId, String selectedName, String selectedError,
-                      List<WadLibrary.Entry> games) {
+                      WadLibrary.Selection selection, List<WadLibrary.Entry> games) {
             this.selectedId = selectedId;
             this.selectedName = selectedName;
             this.selectedError = selectedError;
-            this.games = java.util.Collections.unmodifiableList(new java.util.ArrayList<>(games));
+            this.selection = selection;
+            this.games = Collections.unmodifiableList(new ArrayList<>(games));
         }
     }
 
@@ -141,6 +159,7 @@ public class MainActivity extends Activity {
     }
 
     private TextView status;
+    private TextView engineRates;
     private TextView fpsValue;
     private TextView statsBody;
     private TextView gameDataSummary;
@@ -232,8 +251,8 @@ public class MainActivity extends Activity {
             // the scrollable content clear of the bars while still allowing it
             // to draw underneath them.
             v.setPadding(0, 0, 0, resolvedBottom);
-            root.setPadding(pad, padTop + resolvedTop, pad, padBottom);
-            insets.getSystemWindowInsetBottom();
+            root.setPadding(pad + insets.getSystemWindowInsetLeft(), padTop + resolvedTop,
+                    pad + insets.getSystemWindowInsetRight(), padBottom);
             return insets;
         });
 
@@ -302,6 +321,7 @@ public class MainActivity extends Activity {
         setupStatus = new TextView(this);
         setupStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         setupStatus.setTextColor(TEXT);
+        setupStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         setupCard.addView(setupStatus);
 
         setupHelp = new TextView(this);
@@ -467,11 +487,16 @@ public class MainActivity extends Activity {
         // Status card
         LinearLayout statusCard = card(root);
         status = new TextView(this);
-        status.setContentDescription("Engine status");
-        status.setText("Ready. Extract the game data, then set the wallpaper.");
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         status.setTextColor(TEXT);
         statusCard.addView(status);
+
+        engineRates = new TextView(this);
+        engineRates.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        engineRates.setTextColor(MUTED);
+        engineRates.setVisibility(View.GONE);
+        statusCard.addView(engineRates);
 
         /*
          * Action feedback, deliberately its own line.
@@ -490,7 +515,7 @@ public class MainActivity extends Activity {
          */
         actionFeedback = new TextView(this);
         actionFeedback.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        actionFeedback.setTextColor(ACCENT);
+        actionFeedback.setTextColor(TEXT);
         actionFeedback.setPadding(0, dp(6), 0, 0);
         actionFeedback.setVisibility(View.GONE);
         statusCard.addView(actionFeedback);
@@ -908,41 +933,16 @@ public class MainActivity extends Activity {
         campaignHelp.setPadding(0, 0, 0, dp(8));
         campaignCard.addView(campaignHelp);
 
-        campaignSpinner = new Spinner(this, Spinner.MODE_DROPDOWN);
-        campaignSpinner.setContentDescription("Campaign start level");
-        campaignSpinner.setPrompt("Choose a campaign start level");
-        campaignSpinner.setAdapter(choiceSpinnerAdapter(
-                java.util.Collections.singletonList("Loading maps…")));
-        campaignSpinner.setEnabled(false);
-        selectedCampaignLabel = null;
-        campaignMapListReady = new boolean[] { false };
-        campaignSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                if (!campaignMapListReady[0] || position < 1
-                        || position > allMapLabels.size()) return;
-                String label = allMapLabels.get(position - 1);
-                if (label.equals(selectedCampaignLabel)) return;
-                selectedCampaignLabel = label;
-                String wadId = campaignMapsWadId;
-                if (wadId == null) return;
-                WadLibrary.Selection selected = selectedWadOrNull();
-                if (selected == null || !wadId.equals(selected.id)) {
-                    refreshCampaignMaps();
-                    return;
-                }
-                DoomGame.get().changeCampaignStart(wadId, label, allMapLabels);
-                refreshCampaignSettingFeedback();
-            }
-
-            @Override public void onNothingSelected(AdapterView<?> parent) {}
-        });
-        campaignCard.addView(campaignSpinner);
+        campaignPicker = actionButton("Choose a level");
+        campaignPicker.setEnabled(false);
+        campaignPicker.setOnClickListener(v -> showCampaignLevelPicker());
+        campaignCard.addView(campaignPicker);
         campaignSettingFeedback = addSettingFeedback(campaignCard);
 
         campaignMapNote = new TextView(this);
         campaignMapNote.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         campaignMapNote.setTextColor(MUTED);
+        campaignMapNote.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         campaignMapNote.setPadding(0, dp(6), 0, 0);
         /*
          * Loading is a state, and it was invisible.
@@ -960,7 +960,7 @@ public class MainActivity extends Activity {
          */
         retryMaps = actionButton("Try loading the map list again");
         retryMaps.setVisibility(View.GONE);
-        retryMaps.setOnClickListener(v -> refreshCampaignMaps());
+        retryMaps.setOnClickListener(v -> requestWadUiSnapshotRefresh(true));
 
         campaignCard.addView(campaignMapNote);
         campaignCard.addView(retryMaps);
@@ -968,15 +968,11 @@ public class MainActivity extends Activity {
         /* A direct level start replaces the current run, so it is confirmed. */
         Button gotoLevel = actionButton("Start at the selected level");
         gotoLevel.setOnClickListener(v -> {
-            int position = campaignSpinner.getSelectedItemPosition();
-            String label = position >= 1 && position <= allMapLabels.size()
-                    ? allMapLabels.get(position - 1) : null;
-            if (label == null || campaignMapsWadId == null) {
+            if (selectedCampaignLabel == null || campaignMapsWadId == null) {
                 feedback("Choose a supported level first.");
                 return;
             }
-            confirmLevelStart(campaignMapsWadId,
-                    new java.util.ArrayList<>(allMapLabels), label);
+            confirmLevelStart(campaignMapsWadId, selectedCampaignLabel);
         });
         campaignCard.addView(gotoLevel);
 
@@ -1111,9 +1107,7 @@ public class MainActivity extends Activity {
         diagCard.addView(sectionLabel("Diagnostics"));
 
         TextView diagHelp = new TextView(this);
-        diagHelp.setText("A record of what the app has been doing, kept on this device "
-                + "only. Nothing is uploaded and nothing identifies you. Share it when "
-                + "reporting a problem.");
+        diagHelp.setText(DIAGNOSTICS_CONTENT);
         diagHelp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         diagHelp.setTextColor(MUTED);
         diagHelp.setPadding(0, 0, 0, dp(8));
@@ -1248,10 +1242,6 @@ public class MainActivity extends Activity {
         viewLog.setOnClickListener(v -> showLogViewer());
         diagCard.addView(viewLog);
 
-        Button shareDiag = actionButton("Share diagnostics");
-        shareDiag.setOnClickListener(v -> shareDiagnostics());
-        diagCard.addView(shareDiag);
-
         Button copyDiag = actionButton("Copy diagnostics");
         copyDiag.setOnClickListener(v -> copyDiagnostics());
 
@@ -1338,27 +1328,24 @@ public class MainActivity extends Activity {
 
         setContentView(scroll);
 
-        // The binding can be lost without any callback (uninstall/reinstall,
-        // force-stopped picker, OEM reset). Check on every resume.
-        repairBanner = buildRepairBanner();
-        // Inserted at index 1 so it sits under the title card.
-        root.addView(repairBanner, 1, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        repairBanner.setVisibility(View.GONE);
-
         // Extract in the background on first launch. The first thing the user
         // should see is the real engine state, not a promise.
         status.setText(engineSummary());
 
         // Start folded. Done here, after every card exists.
         setAdvancedVisible(false);
-
-
         observePreparation.run();
+        Object retained = getLastNonConfigurationInstance();
+        if (retained instanceof DiagnosticsReview) {
+            DiagnosticsReview review = (DiagnosticsReview) retained;
+            if (review.text == null) showDiagnosticsPreview();
+            else showDiagnosticsPreview(review.text, review.offset);
+        }
     }
 
-    private View repairBanner;
     private Button setButton;
+    private boolean wallpaperPickerAvailable = true;
+    private int wallpaperBinding = WallpaperBinding.UNKNOWN;
     private TextView liveNow;
     private TextView liveDetail;
     private TextView setStatusLine;
@@ -1373,9 +1360,11 @@ public class MainActivity extends Activity {
     private String selectedCampaignLabel;
     private String campaignMapsWadId;
     private int campaignMapsGeneration;
-    private Spinner campaignSpinner;
+    private Button campaignPicker;
     private TextView campaignMapNote;
-    private boolean[] campaignMapListReady;
+    private AlertDialog campaignLevelDialog;
+    private String campaignFilter = "";
+    private String restoreLevelPickerForWad;
     private boolean advancedVisible = false;
     private TextView advancedDivider;
     private Button advancedToggle;
@@ -1437,9 +1426,7 @@ public class MainActivity extends Activity {
      * and rewrites it on a timer. See the comment where the view is created.
      */
     private void feedback(String text) {
-        if (actionFeedback == null) return;
-        actionFeedback.setText(text);
-        actionFeedback.setVisibility(View.VISIBLE);
+        showLifecycleFeedback(actionFeedback, text);
     }
 
     private TextView addSettingFeedback(LinearLayout card) {
@@ -1597,45 +1584,97 @@ public class MainActivity extends Activity {
         view.setVisibility(View.VISIBLE);
     }
 
-    /**
-     * Keep the screen where the user left it across a configuration change.
-     *
-     * A rotation — and, on a foldable, a fold or unfold — destroys and rebuilds
-     * this Activity, and nothing carried the state across: the scroll went back
-     * to the top and the optional group sprang open again. On a device that
-     * changes shape while the user is reading it, that is the difference between
-     * a settings screen and a settings screen that keeps jumping.
-     *
-     * The fold is saved because it is a choice the user made; the scroll offset
-     * is saved because it is where they were reading. The map list itself is
-     * re-queried, so a stale list cannot name maps the engine no longer has.
-     */
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        if (scroll != null) {
-            out.putInt("scroll_y", scroll.getScrollY());
-        }
         out.putBoolean("advanced_visible", advancedVisible);
+        out.putString("campaign_filter", campaignFilter);
+        out.putString("level_picker_wad",
+                campaignLevelDialog != null && campaignLevelDialog.isShowing()
+                        ? campaignMapsWadId : restoreLevelPickerForWad);
+        if (scroll == null) return;
+
+        ViewGroup content = (ViewGroup) scroll.getChildAt(0);
+        int y = scroll.getScrollY();
+        out.putInt("scroll_y", y);
+        for (int i = 0; i < content.getChildCount(); i++) {
+            View child = content.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE || child.getBottom() <= y) continue;
+            out.putInt("scroll_anchor", i);
+            out.putFloat("scroll_fraction", child.getHeight() == 0 ? 0f
+                    : Math.max(0f, (y - child.getTop()) / (float) child.getHeight()));
+            break;
+        }
+        out.putIntegerArrayList("settings_focus", viewPath(scroll.findFocus()));
+        out.putIntegerArrayList("settings_a11y_focus", viewPath(accessibilityFocus(scroll)));
     }
 
     @Override
     protected void onRestoreInstanceState(Bundle in) {
         super.onRestoreInstanceState(in);
-        if (in == null) return;
-        final boolean advanced = in.getBoolean("advanced_visible", false);
-        final int scrollY = in.getInt("scroll_y", 0);
-        /*
-         * Applied after the first layout pass: setScrollY on a ScrollView that
-         * has not measured its children yet is clamped to zero, which is exactly
-         * the "it went back to the top" behaviour this exists to prevent.
-         */
-        if (scroll != null) {
-            scroll.post(() -> {
-                setAdvancedVisible(advanced);
-                scroll.scrollTo(0, scrollY);
-            });
+        setAdvancedVisible(in.getBoolean("advanced_visible", false));
+        campaignFilter = in.getString("campaign_filter", "");
+        restoreLevelPickerForWad = in.getString("level_picker_wad");
+        if (scroll == null) return;
+
+        // Use the same section after layout. Its position and height can change when
+        // the width, font scale, or visibility of a section above it changes.
+        scroll.getViewTreeObserver().addOnGlobalLayoutListener(
+                new ViewTreeObserver.OnGlobalLayoutListener() {
+                    @Override public void onGlobalLayout() {
+                        scroll.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                        ViewGroup content = (ViewGroup) scroll.getChildAt(0);
+                        View anchor = content.getChildAt(in.getInt("scroll_anchor", -1));
+                        int y = anchor != null && anchor.isShown() ? anchor.getTop()
+                                + Math.round(anchor.getHeight() * in.getFloat("scroll_fraction", 0f))
+                                : in.getInt("scroll_y", 0);
+                        scroll.scrollTo(0, y);
+                        if (campaignLevelDialog != null || restoreLevelPickerForWad != null
+                                || diagnosticsDialog != null) return;
+                        View focus = viewAtPath(in.getIntegerArrayList("settings_focus"));
+                        if (focus != null && focus.isShown()) focus.requestFocus();
+                        View accessibility = viewAtPath(in.getIntegerArrayList("settings_a11y_focus"));
+                        if (accessibility != null && accessibility.isShown()) {
+                            accessibility.performAccessibilityAction(
+                                    AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                        }
+                    }
+                });
+    }
+
+    private ArrayList<Integer> viewPath(View view) {
+        if (view == null || view == scroll) return null;
+        ArrayList<Integer> path = new ArrayList<>();
+        while (view != scroll) {
+            if (!(view.getParent() instanceof ViewGroup)) return null;
+            ViewGroup parent = (ViewGroup) view.getParent();
+            path.add(parent.indexOfChild(view));
+            view = parent;
         }
+        return path;
+    }
+
+    private View viewAtPath(List<Integer> path) {
+        if (path == null) return null;
+        View view = scroll;
+        for (int i = path.size() - 1; i >= 0; i--) {
+            if (!(view instanceof ViewGroup)) return null;
+            view = ((ViewGroup) view).getChildAt(path.get(i));
+        }
+        return view;
+    }
+
+    private static View accessibilityFocus(View view) {
+        if (!view.isShown()) return null;
+        if (view.isAccessibilityFocused()) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) view;
+            for (int i = 0; i < parent.getChildCount(); i++) {
+                View focus = accessibilityFocus(parent.getChildAt(i));
+                if (focus != null) return focus;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -1644,11 +1683,7 @@ public class MainActivity extends Activity {
         DoomGame.get().addSettingListener(gameSettingListener);
         refreshGameSettingFeedback();
         wadActiveActivity = new WeakReference<>(this);
-        // Settle any pending apply before anything reads the binding: the repair
-        // banner and the primary action both depend on it, and a cancelled
-        // picker must not have changed either.
-        confirmApplyIfPending();
-        refreshRepairBanner();
+        refreshWallpaperBinding();
         refreshDiagSummary();
         // The engine lives in the wallpaper's process, so this screen cannot be
         // told when it starts or fails. Poll instead, and report the real state
@@ -1658,29 +1693,33 @@ public class MainActivity extends Activity {
         refreshLive();
         refreshFeedHistory();
         statsBody.setText(statsSummary());
-        refreshCampaignMaps();
         refreshGameDataCard();
-        requestWadUiSnapshotRefresh(false);
-        showPendingWadSelectionIfReady();
-        WadLibrary.Selection selectedWad = selectedWadOrNull();
-        if (selectedWad != null) {
-            Settings.LevelRequest pending = Settings.getLevelRequest(this, selectedWad.id);
-            if (pending != null) {
-                observeLevelAction(pending);
-            } else if (observedLevelRequest != null && selectedWad.id.equals(observedLevelRequest.wadId)) {
-                observeLevelAction(observedLevelRequest);
-            } else {
-                String legacy = Settings.getUnconfirmedLegacyStart(this, selectedWad.id, selectedWad.maps);
-                if (legacy != null) {
-                    feedback("An older request to start " + legacy + " needs confirmation. "
-                            + "Use Start at the selected level to request it again.");
-                }
-            }
+        WadUiSnapshot cached = currentWadUiSnapshot();
+        if (campaignMapsWadId == null && cached != null && cached.selection != null
+                && WadLibrary.hasSelectedFile(this)) {
+            showCampaignMaps(cached.selectedId, cached.selection.maps, cached.selection.maps, false);
         }
+        requestWadUiSnapshotRefresh(true);
+        showPendingWadSelectionIfReady();
         scroll.postDelayed(this::refreshEngineStatus, 800);
         scroll.postDelayed(this::refreshEngineStatus, 3000);
         scroll.postDelayed(this::refreshLive, 800);
         scroll.postDelayed(this::refreshLive, 3000);
+    }
+
+    private void restoreLevelAction(WadLibrary.Selection selectedWad) {
+        Settings.LevelRequest pending = Settings.getLevelRequest(this, selectedWad.id);
+        if (pending != null) {
+            observeLevelAction(pending);
+        } else if (observedLevelRequest != null && selectedWad.id.equals(observedLevelRequest.wadId)) {
+            observeLevelAction(observedLevelRequest);
+        } else {
+            String legacy = Settings.getUnconfirmedLegacyStart(this, selectedWad.id, selectedWad.maps);
+            if (legacy != null) {
+                feedback("An older request to start " + legacy + " needs confirmation. "
+                        + "Use Start at the selected level to request it again.");
+            }
+        }
     }
 
     @Override
@@ -1699,6 +1738,8 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         activityAlive = false;
+        if (campaignLevelDialog != null) campaignLevelDialog.dismiss();
+        if (diagnosticsDialog != null) diagnosticsDialog.dismiss();
         DoomGame.get().removeSettingListener(gameSettingListener);
         campaignMapsGeneration++;
         WeakReference<MainActivity> active = wadActiveActivity;
@@ -1794,7 +1835,9 @@ public class MainActivity extends Activity {
         refreshFpsSetting();
         String summary = engineSummary();
         String rates = rateLine();
-        status.setText(rates.isEmpty() ? summary : summary + "\n" + rates);
+        if (!summary.contentEquals(status.getText())) status.setText(summary);
+        engineRates.setText(rates);
+        engineRates.setVisibility(rates.isEmpty() ? View.GONE : View.VISIBLE);
 
         // Make a stalled engine visually distinct rather than just differently
         // worded — a status line nobody reads is not a status line.
@@ -1986,7 +2029,7 @@ public class MainActivity extends Activity {
     }
 
     /** Canonical map labels for the selected game data. */
-    private java.util.List<String> allMapLabels = new java.util.ArrayList<>();
+    private List<String> allMapLabels = Collections.emptyList();
 
     private ArrayAdapter<String> choiceSpinnerAdapter(java.util.List<String> labels) {
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(this,
@@ -2014,127 +2057,193 @@ public class MainActivity extends Activity {
         return adapter;
     }
 
-    /** Reload maps from selected content after import, switch, rotation, or resume. */
+    /** Use the validated worker snapshot for display and query live maps separately. */
     private void refreshCampaignMaps() {
-        if (campaignSpinner == null || campaignMapNote == null
-                || campaignMapListReady == null || retryMaps == null) return;
-        campaignMapListReady[0] = false;
-        selectedCampaignLabel = null;
-        campaignSpinner.setEnabled(false);
-        campaignSpinner.setAdapter(choiceSpinnerAdapter(
-                java.util.Collections.singletonList("Loading maps…")));
+        if (campaignPicker == null || campaignMapNote == null || retryMaps == null) return;
         final int generation = ++campaignMapsGeneration;
-
-        WadLibrary.Selection selected = selectedWadOrNull();
-        if (selected == null || selected.id == null) {
-            campaignMapsWadId = null;
-            refreshCampaignSettingFeedback();
-            allMapLabels = new java.util.ArrayList<>();
-            selectedCampaignLabel = null;
-            campaignSpinner.setAdapter(choiceSpinnerAdapter(
-                    java.util.Collections.singletonList("Map list unavailable")));
-            campaignMapNote.setTextColor(0xFFFF8A80);
-            campaignMapNote.setText("Selected game data is unavailable. Choose "
-                    + "available game data or retry to load its levels.");
-            retryMaps.setVisibility(View.VISIBLE);
+        WadUiSnapshot snapshot = currentWadUiSnapshot();
+        if (snapshot != null && !Objects.equals(restoreLevelPickerForWad, snapshot.selectedId)) {
+            restoreLevelPickerForWad = null;
+        }
+        WadLibrary.Selection selected = snapshot == null ? null : snapshot.selection;
+        if (selected == null) {
+            setCampaignMaps(null, Collections.emptyList(), null,
+                    snapshot == null ? "Checking local game data…" :
+                        "Choose an available game file to see its levels.",
+                    snapshot != null && snapshot.selectedError != null);
             return;
         }
 
-        final String wadId = selected.id;
-        final java.util.List<String> installedMaps = selected.maps == null
-                ? new java.util.ArrayList<>() : new java.util.ArrayList<>(selected.maps);
-        final String saved = Settings.getCampaignStart(this, wadId, installedMaps);
-        campaignMapsWadId = wadId;
-        refreshCampaignSettingFeedback();
+        String wadId = selected.id;
+        restoreLevelAction(selected);
+        List<String> installedMaps = selected.maps;
         DoomGame game = DoomGame.get();
-        if (game.isEngineStarted() && wadId.equals(game.getActiveWadId())) {
-            campaignMapNote.setTextColor(MUTED);
-            campaignMapNote.setText("Loading levels from the active game data...");
-            retryMaps.setVisibility(View.GONE);
-            new Thread(() -> {
-                java.util.List<String> liveMaps = game.queryMaps();
-                runOnUiThread(() -> {
-                    if (generation != campaignMapsGeneration) return;
-                    WadLibrary.Selection current = selectedWadOrNull();
-                    if (current == null || !wadId.equals(current.id)) {
-                        refreshCampaignMaps();
-                        return;
-                    }
-                    if (!wadId.equals(game.getActiveWadId())) {
-                        refreshCampaignMaps();
-                        return;
-                    }
-                    if (liveMaps != null && !liveMaps.isEmpty()) {
-                        showCampaignMaps(generation, wadId, liveMaps, saved,
-                                "active game data", false);
-                    } else if (!installedMaps.isEmpty()) {
-                        showCampaignMaps(generation, wadId, installedMaps, saved,
-                                "selected game data", true);
-                        campaignMapNote.setText("Live map query unavailable; showing "
-                                + "levels from the selected game data.");
-                        retryMaps.setVisibility(View.VISIBLE);
-                    } else {
-                        showCampaignMaps(generation, wadId, installedMaps, saved,
-                                "active game data", true);
-                        retryMaps.setVisibility(View.VISIBLE);
-                    }
-                });
-            }, "doom-maps").start();
-        } else {
-            showCampaignMaps(generation, wadId, installedMaps, saved,
-                    "selected game data", false);
-        }
-    }
-
-    private WadLibrary.Selection selectedWadOrNull() {
-        try {
-            return WadLibrary.getSelected(this);
-        } catch (IOException e) {
-            DiagLog.w(TAG, "could not resolve selected game data", e);
-            return null;
-        }
-    }
-
-    private void showCampaignMaps(int generation, String wadId,
-                                  java.util.List<String> maps, String saved,
-                                  String source, boolean retry) {
-        if (generation != campaignMapsGeneration) return;
-        campaignMapsWadId = wadId;
-        allMapLabels = new java.util.ArrayList<>(maps);
-        campaignMapListReady[0] = false;
-        if (maps.isEmpty()) {
-            selectedCampaignLabel = null;
-            campaignSpinner.setAdapter(choiceSpinnerAdapter(
-                    java.util.Collections.singletonList("No supported levels")));
-            campaignSpinner.setEnabled(false);
-            campaignMapNote.setTextColor(0xFFFF8A80);
-            campaignMapNote.setText("No supported levels are available in this game data.");
-            retryMaps.setVisibility(retry ? View.VISIBLE : View.GONE);
+        if (!game.isEngineStarted() || !wadId.equals(game.getActiveWadId())) {
+            showCampaignMaps(wadId, installedMaps, installedMaps, false);
             return;
         }
 
-        java.util.List<String> choices = new java.util.ArrayList<>();
-        choices.add("Choose a level");
-        choices.addAll(maps);
-        campaignSpinner.setAdapter(choiceSpinnerAdapter(choices));
-        campaignSpinner.setEnabled(true);
-        int savedIndex = maps.indexOf(saved);
-        if (savedIndex >= 0) {
-            selectedCampaignLabel = maps.get(savedIndex);
-            campaignSpinner.setSelection(savedIndex + 1, false);
-            campaignMapNote.setTextColor(MUTED);
-            campaignMapNote.setText(maps.size() + " maps in the " + source + ".");
-        } else {
-            selectedCampaignLabel = null;
-            campaignSpinner.setSelection(0, false);
-            campaignMapNote.setTextColor(0xFFFF8A80);
-            campaignMapNote.setText("Your saved start (" + saved + ") is not in the "
-                    + source + ". Choose an available level.");
+        if (!wadId.equals(campaignMapsWadId) || allMapLabels.isEmpty()) {
+            setCampaignMaps(wadId, Collections.emptyList(), null,
+                    "Loading levels from the active game…", false);
         }
-        refreshCampaignSettingFeedback();
+        new Thread(() -> {
+            List<String> liveMaps = game.queryMaps();
+            liveMaps.retainAll(installedMaps);
+            runOnUiThread(() -> {
+                if (!activityAlive || generation != campaignMapsGeneration
+                        || !wadId.equals(WadLibrary.selectedId(this))) return;
+                boolean live = wadId.equals(game.getActiveWadId()) && !liveMaps.isEmpty();
+                showCampaignMaps(wadId, installedMaps, live ? liveMaps : installedMaps, !live);
+            });
+        }, "doom-campaign-maps").start();
+    }
+
+    private void showCampaignMaps(String wadId, List<String> installedMaps,
+                                  List<String> maps, boolean retry) {
+        String saved = Settings.getCampaignStart(this, wadId, installedMaps);
+        String message = maps.isEmpty() ? "This game has no supported levels."
+                : retry ? "The game engine did not respond. Showing levels from the saved file."
+                : maps.size() + " levels available.";
+        if (!maps.isEmpty() && saved != null && !maps.contains(saved)) {
+            message = "Your saved start (" + saved + ") is unavailable. Choose another level.";
+        }
+        setCampaignMaps(wadId, maps, maps.contains(saved) ? saved : null, message, retry);
+        if (!maps.isEmpty() && wadId.equals(restoreLevelPickerForWad)
+                && wadActiveActivity.get() == this) {
+            restoreLevelPickerForWad = null;
+            showCampaignLevelPicker();
+        }
+    }
+
+    private void setCampaignMaps(String wadId, List<String> maps, String selected,
+                                 String message, boolean retry) {
+        if (!Objects.equals(campaignMapsWadId, wadId) && campaignLevelDialog != null) {
+            campaignLevelDialog.dismiss();
+        }
+        campaignMapsWadId = wadId;
+        allMapLabels = maps;
+        selectedCampaignLabel = selected;
+        campaignPicker.setEnabled(!maps.isEmpty());
+        updateCampaignPickerLabel();
+        campaignMapNote.setText(message);
         retryMaps.setVisibility(retry ? View.VISIBLE : View.GONE);
-        campaignSpinner.post(() -> {
-            if (generation == campaignMapsGeneration) campaignMapListReady[0] = true;
+        refreshCampaignSettingFeedback();
+    }
+
+    private void updateCampaignPickerLabel() {
+        campaignPicker.setText(selectedCampaignLabel == null ? "Choose a level"
+                : "Choose a level (" + selectedCampaignLabel + ")");
+    }
+
+    private void showCampaignLevelPicker() {
+        if (campaignLevelDialog != null || allMapLabels.isEmpty()
+                || !Objects.equals(campaignMapsWadId, WadLibrary.selectedId(this))) return;
+
+        String wadId = campaignMapsWadId;
+        List<String> maps = allMapLabels;
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), 0, dp(20), 0);
+
+        EditText search = new EditText(this);
+        search.setSingleLine(true);
+        search.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        search.setFilters(new InputFilter[] {new InputFilter.LengthFilter(32)});
+        search.setHint("Filter levels, for example E4");
+        search.setText(campaignFilter);
+        search.setSelection(search.length());
+        body.addView(search);
+
+        TextView count = new TextView(this);
+        count.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(count);
+        ListView results = new ListView(this);
+        body.addView(results);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        results.setAdapter(adapter);
+
+        Runnable filter = () -> {
+            String query = campaignFilter.trim().toUpperCase(Locale.ROOT);
+            List<String> matches = new ArrayList<>();
+            for (String map : maps) {
+                if (map.toUpperCase(Locale.ROOT).contains(query)) matches.add(map);
+            }
+            adapter.setNotifyOnChange(false);
+            adapter.clear();
+            adapter.addAll(matches);
+            adapter.notifyDataSetChanged();
+            count.setText(matches.isEmpty() ? "No matching levels."
+                    : matches.size() + " of " + maps.size() + " levels");
+        };
+        filter.run();
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                campaignFilter = s.toString();
+                filter.run();
+            }
+            @Override public void afterTextChanged(Editable editable) {}
+        });
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Choose a campaign start level")
+                .setView(body)
+                .setNegativeButton("Cancel", null)
+                .create();
+        campaignLevelDialog = dialog;
+        dialog.setOnDismissListener(d -> campaignLevelDialog = null);
+        results.setOnItemClickListener((parent, row, position, id) -> {
+            String label = adapter.getItem(position);
+            dialog.dismiss();
+            if (label == null || label.equals(selectedCampaignLabel)
+                    || !wadId.equals(campaignMapsWadId) || !allMapLabels.contains(label)) return;
+            withValidatedLevel(wadId, label, selected -> {
+                DoomGame.get().changeCampaignStart(wadId, label, selected.maps);
+                WAD_UI.post(() -> {
+                    MainActivity activity = wadActiveActivity.get();
+                    if (activity == null || !activity.activityAlive
+                            || !wadId.equals(activity.campaignMapsWadId)) return;
+                    activity.selectedCampaignLabel = Settings.getCampaignStart(
+                            activity, wadId, selected.maps);
+                    activity.updateCampaignPickerLabel();
+                    activity.refreshCampaignSettingFeedback();
+                });
+            });
+        });
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        }
+        search.requestFocus();
+    }
+
+    private interface ValidatedLevelAction {
+        void run(WadLibrary.Selection selected);
+    }
+
+    /** Revalidate the selected file off the UI thread before an explicit change. */
+    private void withValidatedLevel(String wadId, String label, ValidatedLevelAction action) {
+        android.content.Context app = getApplicationContext();
+        WAD_IMPORT_EXECUTOR.execute(() -> {
+            WadLibrary.Selection selected = null;
+            try {
+                selected = WadLibrary.getSelected(app);
+            } catch (IOException | RuntimeException e) {
+                DiagLog.w(TAG, "could not validate game data for level selection", e);
+            }
+            if (selected != null && wadId.equals(selected.id) && selected.maps.contains(label)
+                    && wadId.equals(WadLibrary.selectedId(app)) && !wadOperationInProgress) {
+                action.run(selected);
+                return;
+            }
+            WAD_UI.post(() -> {
+                MainActivity activity = wadActiveActivity.get();
+                if (activity == null || !activity.activityAlive) return;
+                activity.showLevelActionFeedback("Game data changed or is unavailable. Choose a level again.");
+                activity.requestWadUiSnapshotRefresh(true);
+            });
         });
     }
 
@@ -2194,9 +2303,14 @@ public class MainActivity extends Activity {
 
     private boolean selectedWadIsAvailable() {
         if (!WadLibrary.hasSelectedFile(this)) return false;
+        WadUiSnapshot snapshot = currentWadUiSnapshot();
+        return snapshot == null || snapshot.selection != null;
+    }
+
+    private WadUiSnapshot currentWadUiSnapshot() {
         WadUiSnapshot snapshot = wadUiSnapshot;
-        return snapshot == null || snapshot.selectedError == null
-                || !java.util.Objects.equals(WadLibrary.selectedId(this), snapshot.selectedId);
+        return snapshot != null && Objects.equals(snapshot.selectedId, WadLibrary.selectedId(this))
+                ? snapshot : null;
     }
 
     private boolean hasSavedGames() {
@@ -2294,7 +2408,7 @@ public class MainActivity extends Activity {
         return dx * dx + dy * dy >= 24 * 24 ? "The bot moved." : null;
     }
 
-    private void confirmLevelStart(String wadId, List<String> supportedMaps, String label) {
+    private void confirmLevelStart(String wadId, String label) {
         int skill = Settings.getSkill(this);
         DoomGame game = DoomGame.get();
         new AlertDialog.Builder(this)
@@ -2303,15 +2417,21 @@ public class MainActivity extends Activity {
                         + " replaces the current run and checkpoint."
                         + (game.isAppSuspended() ? " The level starts when gameplay resumes." : ""))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Start level", (dialog, which) -> {
-                    WadLibrary.Selection selected = selectedWadOrNull();
-                    if (selected == null || !wadId.equals(selected.id)) {
-                        showLevelActionFeedback("Game data changed. Choose a level again.");
-                        refreshCampaignMaps();
-                    } else {
-                        requestLevelAction(wadId, supportedMaps, Settings.LevelAction.START, label, skill);
-                    }
-                })
+                .setPositiveButton("Start level", (dialog, which) ->
+                        withValidatedLevel(wadId, label, selected -> {
+                            String saved = Settings.getCampaignStart(
+                                    getApplicationContext(), wadId, selected.maps);
+                            Settings.LevelRequest request = label.equals(saved)
+                                    ? game.requestLevelAction(wadId, selected.maps,
+                                            Settings.LevelAction.START, label, skill)
+                                    : null;
+                            WAD_UI.post(() -> {
+                                MainActivity activity = wadActiveActivity.get();
+                                if (activity != null && activity.activityAlive) {
+                                    activity.showLevelRequestResult(request);
+                                }
+                            });
+                        }))
                 .show();
     }
 
@@ -2382,6 +2502,10 @@ public class MainActivity extends Activity {
     private void requestLevelAction(String wadId, List<String> maps,
                                     Settings.LevelAction action, String map, int skill) {
         Settings.LevelRequest request = DoomGame.get().requestLevelAction(wadId, maps, action, map, skill);
+        showLevelRequestResult(request);
+    }
+
+    private void showLevelRequestResult(Settings.LevelRequest request) {
         if (request == null) {
             showLevelActionFeedback("The level request could not be saved. Check the available maps.");
             return;
@@ -2453,10 +2577,13 @@ public class MainActivity extends Activity {
 
         boolean needsGame = !extracting && !selectedWadIsAvailable();
         boolean saved = needsGame && hasSavedGames();
+        boolean replaced = wallpaperBinding == WallpaperBinding.NOT_BOUND
+                && WallpaperBinding.wasEverApplied(this);
+        setupStatus.setTextColor(replaced && !needsGame && !extracting ? HEADING : TEXT);
         setupHelp.setMovementMethod(needsGame && !saved ? LinkMovementMethod.getInstance() : null);
 
         if (extracting) {
-            setupStatus.setText("Preparing engine resources…");
+            setSetupStatus("Preparing engine resources…");
             setupHelp.setText("DoomScape copies the engine resources to app storage once.");
             setupButton.setVisibility(View.GONE);
             if (setupProgress != null) setupProgress.setVisibility(View.VISIBLE);
@@ -2472,21 +2599,36 @@ public class MainActivity extends Activity {
         if (setupProgressText != null) setupProgressText.setVisibility(View.GONE);
 
         setupButton.setEnabled(!wadOperationInProgress);
-        int binding = WallpaperBinding.state(this);
+        int binding = wallpaperBinding;
         boolean bound = binding == WallpaperBinding.BOUND;
 
         if (needsGame) {
-            setupStatus.setText(saved ? "Choose a game to continue." : "Add a game to get started.");
+            // On first run the Game data card may be below the fold, especially
+            // with large text. Show import feedback next to the action that ran.
+            String notice = wadOperationMessage;
+            setSetupStatus(saved ? "Choose a game to continue."
+                    : notice != null && !notice.isEmpty() ? notice : "Add a game to get started.");
             setupHelp.setText(saved ? "Each game keeps its own progress."
                     : firstRunGameHelp());
             setupButton.setText(wadOperationInProgress ? "Checking game…"
                     : saved ? "Choose game" : "Import IWAD");
         } else if (!engineResourcesReady()) {
-            setupStatus.setText("Engine resources need to be prepared.");
+            setSetupStatus("Engine resources need to be prepared.");
             setupHelp.setText("DoomScape copies the engine resources to app storage once.");
             setupButton.setText("Prepare engine resources");
+        } else if (!wallpaperPickerAvailable) {
+            setSetupStatus(bound ? "DoomScape is set as your wallpaper."
+                    : replaced ? "Wallpaper was replaced." : "Game data is ready.");
+            setupHelp.setText("Android's live wallpaper picker is unavailable.");
+            setupButton.setText("Set as wallpaper");
+            setupButton.setEnabled(false);
+        } else if (replaced) {
+            setSetupStatus("Wallpaper was replaced.");
+            setupHelp.setText("Choose DoomScape in the system wallpaper picker to restore it. "
+                    + "Your games and settings are still here.");
+            setupButton.setText("Set as wallpaper again");
         } else if (!bound) {
-            setupStatus.setText("Game data is ready.");
+            setSetupStatus("Game data is ready.");
             setupHelp.setText(binding == WallpaperBinding.UNKNOWN
                     ? "Android cannot report the current wallpaper on this "
                       + "version, so this may already be set. Setting it again is "
@@ -2495,10 +2637,14 @@ public class MainActivity extends Activity {
                       + "wallpaper picker.");
             setupButton.setText("Set as wallpaper");
         } else {
-            setupStatus.setText("DoomScape is running on your home screen.");
+            setSetupStatus("DoomScape is set as your wallpaper.");
             setupHelp.setText("Nothing to do. Everything below is optional.");
             setupButton.setText("Set as wallpaper again");
         }
+    }
+
+    private void setSetupStatus(String message) {
+        if (!message.contentEquals(setupStatus.getText())) setupStatus.setText(message);
     }
 
     private static CharSequence firstRunGameHelp() {
@@ -2514,14 +2660,18 @@ public class MainActivity extends Activity {
         return help;
     }
 
-    /** Show the repair card only when the wallpaper was ours and no longer is. */
-    private void refreshRepairBanner() {
+    /** Recheck on every resume. Android can replace a wallpaper without notifying us. */
+    private void refreshWallpaperBinding() {
+        wallpaperPickerAvailable = hasLiveWallpaperPicker();
+        wallpaperBinding = WallpaperBinding.state(this);
+        boolean everApplied = WallpaperBinding.wasEverApplied(this);
+        if (wallpaperBinding == WallpaperBinding.BOUND && !everApplied) {
+            WallpaperBinding.markApplied(this);
+            DiagLog.i(TAG, "wallpaper binding confirmed");
+        }
         refreshApplyState();
         refreshSetupCard();
-        if (repairBanner == null) return;
-        boolean needsRepair = WallpaperBinding.needsRepair(this);
-        repairBanner.setVisibility(needsRepair ? View.VISIBLE : View.GONE);
-        if (needsRepair) {
+        if (everApplied && wallpaperBinding == WallpaperBinding.NOT_BOUND) {
             DiagLog.i(TAG, "wallpaper binding lost; offering repair");
         }
     }
@@ -2538,10 +2688,9 @@ public class MainActivity extends Activity {
     private void refreshApplyState() {
         if (setButton == null) return;
 
-        boolean picker = hasLiveWallpaperPicker();
-        int state = WallpaperBinding.state(this);
+        int state = wallpaperBinding;
 
-        if (!picker) {
+        if (!wallpaperPickerAvailable) {
             // No picker at all: the product's one job cannot be done here.
             setButton.setEnabled(false);
             setButton.setText("No live wallpaper picker on this device");
@@ -2555,7 +2704,7 @@ public class MainActivity extends Activity {
         switch (state) {
             case WallpaperBinding.BOUND:
                 setButton.setText("Set as wallpaper again");
-                setStatusLine.setText("Live on your home screen.");
+                setStatusLine.setText("DoomScape is set as your wallpaper.");
                 setStatusLine.setTextColor(0xFF81C784);
                 break;
             case WallpaperBinding.NOT_BOUND:
@@ -2583,49 +2732,12 @@ public class MainActivity extends Activity {
     private boolean hasLiveWallpaperPicker() {
         try {
             android.content.pm.PackageManager pm = getPackageManager();
-            android.content.Intent intent =
-                    new android.content.Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
-            return !pm.queryIntentActivities(intent, 0).isEmpty();
+            return !pm.queryIntentActivities(WallpaperBinding.applyIntent(this),
+                    android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).isEmpty();
         } catch (Exception e) {
             DiagLog.w(TAG, "could not query the wallpaper picker", e);
             return true;   // assume yes; the exception path still reports
         }
-    }
-
-    /** A card explaining that the wallpaper was replaced, with a fix button. */
-    private View buildRepairBanner() {
-        LinearLayout banner = new LinearLayout(this);
-        banner.setOrientation(LinearLayout.VERTICAL);
-        banner.setPadding(dp(16), dp(16), dp(16), dp(16));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(0xFF3A1414); // a warning tint, distinct from the normal cards
-        bg.setCornerRadius(dp(12));
-        banner.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = dp(12);
-        banner.setLayoutParams(lp);
-
-        TextView title = new TextView(this);
-        title.setText("Wallpaper was replaced");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        title.setTextColor(TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        banner.addView(title);
-
-        TextView body = new TextView(this);
-        body.setText("DoomScape is no longer your active wallpaper. This happens "
-                + "after reinstalling or if another app changes it.");
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        body.setTextColor(MUTED);
-        body.setPadding(0, dp(6), 0, dp(10));
-        banner.addView(body);
-
-        Button fix = actionButton("Set as wallpaper again");
-        fix.setOnClickListener(v -> applyWallpaper());
-        banner.addView(fix);
-
-        return banner;
     }
 
     /**
@@ -2857,7 +2969,7 @@ public class MainActivity extends Activity {
         b.setTitle("Crash report" + (f != null ? " — " + f.getName() : ""));
         b.setMessage(text);
         b.setPositiveButton("Close", null);
-        b.setNeutralButton("Share", (d, w) -> shareDiagnostics());
+        b.setNeutralButton("Preview diagnostics", (d, w) -> showDiagnosticsPreview());
         b.show();
     }
 
@@ -2929,7 +3041,14 @@ public class MainActivity extends Activity {
                 feedback("No clipboard available.");
                 return;
             }
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("DoomScape diagnostics", text));
+            android.content.ClipData clip =
+                    android.content.ClipData.newPlainText("DoomScape diagnostics", text);
+            if (Build.VERSION.SDK_INT >= 33) {
+                android.os.PersistableBundle extras = new android.os.PersistableBundle();
+                extras.putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true);
+                clip.getDescription().setExtras(extras);
+            }
+            clipboard.setPrimaryClip(clip);
             feedback("Diagnostics copied (" + text.length() + " characters).");
             DiagLog.i(TAG, "diagnostics copied to the clipboard");
         } catch (RuntimeException e) {
@@ -2940,104 +3059,161 @@ public class MainActivity extends Activity {
 
     /** Build the export on a worker and show the exact text that can be shared. */
     private void showDiagnosticsPreview() {
+        if (diagnosticsPending || diagnosticsDialog != null) return;
+        diagnosticsPending = true;
         DIAGNOSTICS_WORKER.execute(() -> {
             try {
                 DiagSnapshot.refreshDamageHistory(true);
                 String text = DiagSnapshot.buildExport(getApplicationContext());
-                runOnUiThread(() -> showDiagnosticsPreview(text));
+                runOnUiThread(() -> {
+                    diagnosticsPending = false;
+                    showDiagnosticsPreview(text, -1);
+                });
             } catch (RuntimeException e) {
                 DiagLog.e(TAG, "diagnostics preview failed", e);
-                runOnUiThread(() -> feedback("Could not build the diagnostics bundle."));
+                runOnUiThread(() -> {
+                    diagnosticsPending = false;
+                    if (!isDestroyed() && !isFinishing()) {
+                        feedback("Could not build the diagnostics bundle.");
+                    }
+                });
             }
         });
     }
 
-    private void showDiagnosticsPreview(String text) {
-        if (isFinishing() || isDestroyed()) return;
+    // Retain only the reviewed text and its reading position during a resize.
+    // A diagnostics report is private and may exceed the saved-state size limit.
+    private static final class DiagnosticsReview {
+        final String text;
+        final int offset;
+        DiagnosticsReview(String text, int offset) {
+            this.text = text;
+            this.offset = offset;
+        }
+    }
+
+    private boolean diagnosticsPending;
+    private AlertDialog diagnosticsDialog;
+    private ScrollView diagnosticsScroll;
+    private TextView diagnosticsBody;
+
+    @Override
+    public Object onRetainNonConfigurationInstance() {
+        // Until a report has actually been displayed the new activity can rebuild it.
+        if (diagnosticsPending) return new DiagnosticsReview(null, -1);
+        if (diagnosticsDialog == null || !diagnosticsDialog.isShowing()) return null;
+        android.text.Layout layout = diagnosticsBody.getLayout();
+        int y = diagnosticsScroll.getScrollY() - diagnosticsBody.getTop();
+        int offset = layout == null || y < 0 ? -1
+                : layout.getLineStart(layout.getLineForVertical(y));
+        return new DiagnosticsReview(diagnosticsBody.getText().toString(), offset);
+    }
+
+    private void showDiagnosticsPreview(String text, int offset) {
+        if (isFinishing() || isDestroyed() || diagnosticsDialog != null) return;
         if (text == null || text.isEmpty()) {
             feedback("The diagnostics bundle is empty.");
             return;
         }
 
+        LinearLayout contents = new LinearLayout(this);
+        contents.setOrientation(LinearLayout.VERTICAL);
+        contents.setPadding(dp(12), dp(8), dp(12), dp(8));
+
+        TextView notice = new TextView(this);
+        notice.setText(DIAGNOSTICS_CONTENT);
+        notice.setTextColor(TEXT);
+        notice.setPadding(0, 0, 0, dp(8));
+        contents.addView(notice);
+
         TextView body = new TextView(this);
         body.setText(text);
-        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         body.setTextColor(TEXT);
         body.setTextIsSelectable(true);
-        body.setPadding(dp(12), dp(8), dp(12), dp(8));
+        contents.addView(body);
 
         ScrollView scroller = new ScrollView(this);
-        scroller.addView(body);
+        scroller.setBackgroundColor(CARD);
+        scroller.addView(contents);
 
-        new AlertDialog.Builder(this)
+        diagnosticsBody = body;
+        diagnosticsScroll = scroller;
+        diagnosticsDialog = new AlertDialog.Builder(this)
                 .setTitle("Diagnostics preview — " + text.length() + " characters")
                 .setView(scroller)
                 .setPositiveButton("Close", null)
                 .setNeutralButton("Share this", (d, w) -> shareDiagnostics(text))
-                .show();
-    }
-
-    private void shareDiagnostics() {
-        shareDiagnostics(null);
+                .create();
+        diagnosticsDialog.setOnDismissListener(d -> {
+            diagnosticsDialog = null;
+            diagnosticsScroll = null;
+            diagnosticsBody = null;
+        });
+        if (offset >= 0) {
+            scroller.getViewTreeObserver().addOnGlobalLayoutListener(
+                    new ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override public void onGlobalLayout() {
+                            android.text.Layout layout = body.getLayout();
+                            if (layout == null) return;
+                            scroller.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                            scroller.scrollTo(0, body.getTop()
+                                    + layout.getLineTop(layout.getLineForOffset(offset)));
+                        }
+                    });
+        }
+        diagnosticsDialog.show();
     }
 
     private void shareDiagnostics(String previewText) {
         DIAGNOSTICS_WORKER.execute(() -> {
             try {
-                String text = previewText;
-                if (text == null) {
-                    DiagSnapshot.refreshDamageHistory(true);
-                    text = DiagSnapshot.buildExport(getApplicationContext());
-                }
                 File dir = DiagProvider.exportDir(getApplicationContext());
-                if (!dir.exists() && !dir.mkdirs()) {
+                if (!dir.isDirectory() && !dir.mkdirs()) {
                     throw new IOException("Could not create the export directory.");
                 }
-                String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss",
-                        java.util.Locale.US).format(new java.util.Date());
-                File out = new File(dir, "doomscape-diagnostics-" + stamp + ".txt");
+                String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+                        .format(new java.util.Date());
+                File out = File.createTempFile("doomscape-diagnostics-" + stamp + "-", ".txt", dir);
                 try (OutputStream stream = new FileOutputStream(out)) {
-                    stream.write(text.getBytes("UTF-8"));
+                    stream.write(previewText.getBytes(StandardCharsets.UTF_8));
                 }
-                pruneExports(dir);
-                int length = text.length();
-                runOnUiThread(() -> openDiagnosticsShare(out, length));
+                pruneExports(dir, out);
+                runOnUiThread(() -> openDiagnosticsShare(out));
             } catch (Exception e) {
                 DiagLog.e(TAG, "share diagnostics failed", e);
-                runOnUiThread(() -> feedback("Could not share diagnostics: " + e.getMessage()));
+                runOnUiThread(() -> feedback("Could not prepare diagnostics for sharing."));
             }
         });
     }
 
-    private void openDiagnosticsShare(File out, int length) {
+    private void openDiagnosticsShare(File out) {
         if (isFinishing() || isDestroyed()) return;
         try {
-            android.net.Uri uri = DiagProvider.uriFor(out);
+            Uri uri = DiagProvider.uriFor(out);
             Intent send = new Intent(Intent.ACTION_SEND);
             send.setType("text/plain");
             send.putExtra(Intent.EXTRA_STREAM, uri);
             send.putExtra(Intent.EXTRA_SUBJECT, "DoomScape diagnostics");
-            send.setClipData(android.content.ClipData.newRawUri(
-                    "DoomScape diagnostics", uri));
+            send.setClipData(android.content.ClipData.newRawUri("DoomScape diagnostics", uri));
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(send, "Share diagnostics"));
-            DiagLog.i(TAG, "diagnostics shared: " + out.getName()
-                    + " (" + length + " chars)");
+            DiagLog.i(TAG, "diagnostic share chooser opened");
         } catch (RuntimeException e) {
             DiagLog.e(TAG, "share diagnostics failed", e);
-            feedback("Could not share diagnostics: " + e.getMessage());
+            feedback("Could not open the share chooser.");
         }
     }
 
-    /** Keep the export directory from growing without bound. */
-    private static void pruneExports(File dir) {
+    /** Retain the new export and the four most recent previous exports. */
+    private static void pruneExports(File dir, File current) {
         try {
-            File[] files = dir.listFiles();
-            if (files == null || files.length <= 5) return;
-            java.util.Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
-            for (int i = 0; i < files.length - 5; i++) files[i].delete();
-        } catch (Throwable ignored) {
-            // Space is not worth a failure here.
+            File[] others = dir.listFiles(file -> !current.equals(file));
+            if (others == null || others.length <= 4) return;
+            java.util.Arrays.sort(others, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+            for (int i = 0; i < others.length - 4; i++) others[i].delete();
+        } catch (RuntimeException ignored) {
+            // An export remains usable if retention cleanup fails.
         }
     }
 
@@ -3109,17 +3285,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /**
-     * Open the system picker for DoomScape.
-     *
-     * The "ever applied" record is deliberately NOT written here. It used to be
-     * written before the picker even opened, which meant a user who backed out
-     * of the picker had already been recorded as having applied the wallpaper.
-     * On any Android below API 34 with a static wallpaper, "cannot tell" then
-     * resolves to NOT_BOUND, needsRepair() becomes true, and the app accuses
-     * itself of having been replaced before it was ever set. The flag is written
-     * on return, and only against a confirmed binding — see onResume().
-     */
+    /** Open the system picker. Binding history comes from Android on resume. */
     private void applyWallpaper() {
         if (wadOperationInProgress || extracting) return;
         if (!selectedWadIsAvailable()) {
@@ -3134,42 +3300,13 @@ public class MainActivity extends Activity {
             requestPreparation(true);
             return;
         }
+        if (!wallpaperPickerAvailable) return;
         try {
-            awaitingApplyResult = true;
             startActivity(WallpaperBinding.applyIntent(this));
         } catch (Exception e) {
-            awaitingApplyResult = false;
             DiagLog.e(TAG, "apply failed", e);
-            feedback("Could not open wallpaper picker: " + e.getMessage());
-        }
-    }
-
-    /** True between opening the wallpaper picker and returning from it. */
-    private boolean awaitingApplyResult = false;
-
-    /**
-     * Confirm the apply that the picker was opened for, now that we are back.
-     *
-     * Called from onResume(), which is the only point where the system has
-     * finished whatever the user did in the picker. Three outcomes, three
-     * behaviours, and none of them writes a false record:
-     *
-     *   - BOUND: the user chose DoomScape. Record it, so a later revert to the
-     *     stock wallpaper is detectable.
-     *   - NOT_BOUND: the user cancelled, or chose something else. Write nothing;
-     *     whatever was recorded before stands.
-     *   - UNKNOWN: the platform cannot say (below API 34 with a static
-     *     wallpaper). Write nothing and claim nothing, which is the same
-     *     deliberate restraint the status line shows.
-     */
-    private void confirmApplyIfPending() {
-        if (!awaitingApplyResult) return;
-        awaitingApplyResult = false;
-        if (WallpaperBinding.confirmApplied(this)) {
-            DiagLog.i(TAG, "wallpaper binding confirmed after apply");
-        } else {
-            DiagLog.i(TAG, "apply not confirmed; binding left unchanged (state="
-                    + WallpaperBinding.state(this) + ")");
+            refreshWallpaperBinding();
+            feedback("Could not open the live wallpaper picker.");
         }
     }
 
@@ -3186,6 +3323,7 @@ public class MainActivity extends Activity {
         gameDataNotice = new TextView(this);
         gameDataNotice.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         gameDataNotice.setTextColor(MUTED);
+        gameDataNotice.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         gameDataNotice.setPadding(0, dp(4), 0, 0);
         gameDataNotice.setVisibility(View.GONE);
         dataCard.addView(gameDataNotice);
@@ -3210,7 +3348,6 @@ public class MainActivity extends Activity {
         gameDataSummary.setText("Checking local game data…");
         selectImportedIwadButton.setEnabled(false);
         refreshGameDataCard();
-        requestWadUiSnapshotRefresh(false);
     }
 
     /** Render the cached IWAD metadata and refresh the first-run action. */
@@ -3219,7 +3356,8 @@ public class MainActivity extends Activity {
         refreshSetupCard();
 
         DoomGame game = DoomGame.get();
-        WadUiSnapshot snapshot = wadUiSnapshot;
+        updateGameDataNotice();
+        WadUiSnapshot snapshot = currentWadUiSnapshot();
         if (snapshot == null) {
             gameDataSummary.setText("Checking local game data…");
             setGameDataButtonsEnabled(!wadOperationInProgress, false);
@@ -3267,19 +3405,22 @@ public class MainActivity extends Activity {
         }
         gameDataSummary.setText(state.toString());
 
-        if (wadOperationMessage == null || wadOperationMessage.isEmpty()) {
-            gameDataNotice.setText("");
-            gameDataNotice.setVisibility(View.GONE);
-        } else {
-            gameDataNotice.setText(wadOperationMessage);
-            gameDataNotice.setVisibility(View.VISIBLE);
-        }
-
         // On first run the primary setup button already opens the picker.
         boolean firstRun = snapshot.games.isEmpty() && !selectedMissing && selectedId == null;
         importIwadButton.setVisibility(firstRun ? View.GONE : View.VISIBLE);
         selectImportedIwadButton.setVisibility(firstRun ? View.GONE : View.VISIBLE);
         setGameDataButtonsEnabled(!wadOperationInProgress, !snapshot.games.isEmpty());
+    }
+
+    private void updateGameDataNotice() {
+        String message = wadOperationMessage;
+        if (message == null || message.isEmpty()
+                || (setupStatus != null && message.contentEquals(setupStatus.getText()))) {
+            gameDataNotice.setVisibility(View.GONE);
+            return;
+        }
+        if (!message.contentEquals(gameDataNotice.getText())) gameDataNotice.setText(message);
+        gameDataNotice.setVisibility(View.VISIBLE);
     }
 
     private void setGameDataButtonsEnabled(boolean enabled, boolean hasImported) {
@@ -3335,10 +3476,10 @@ public class MainActivity extends Activity {
         String selectedId = null;
         String selectedName = "None";
         String selectedError = null;
+        WadLibrary.Selection selected = null;
         try {
             selectedId = WadLibrary.selectedId(context);
-            WadLibrary.Selection selected = selectedId == null
-                    ? null : WadLibrary.resolve(context, selectedId);
+            if (selectedId != null) selected = WadLibrary.resolve(context, selectedId);
             if (selected != null) selectedName = wadLabel(selected.id, selected.displayName);
         } catch (IOException | RuntimeException e) {
             selectedError = conciseError(e);
@@ -3350,7 +3491,7 @@ public class MainActivity extends Activity {
         } catch (RuntimeException e) {
             DiagLog.w(TAG, "could not read game list", e);
         }
-        return new WadUiSnapshot(selectedId, selectedName, selectedError, games);
+        return new WadUiSnapshot(selectedId, selectedName, selectedError, selected, games);
     }
 
     private static String wadLabel(String id, String name) {
@@ -3440,7 +3581,6 @@ public class MainActivity extends Activity {
             if (activity == null || !activity.activityAlive) return;
             activity.refreshGameDataCard();
             activity.requestWadUiSnapshotRefresh(refreshMaps);
-            if (refreshMaps) activity.refreshCampaignMaps();
             activity.showPendingWadSelectionIfReady();
         });
     }
@@ -3598,18 +3738,7 @@ public class MainActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
-    /**
-     * Marks a card as part of the optional group.
-     *
-     * A tag rather than a recorded child index, and that is the whole point: the
-     * repair banner is inserted at index 1 AFTER every card is built, which
-     * shifts every card's index by one. The first version of the fold recorded
-     * an index at build time and used it after the shift, so collapsing hid the
-     * card ABOVE the divider and left the first optional card visible — a bug
-     * that only shows up when the fold is used, which is exactly the kind of
-     * thing the device check exists to catch. A tag cannot be invalidated by a
-     * later insert.
-     */
+    // Keep optional cards independent of the order of the other sections.
     private static final String TAG_OPTIONAL = "doomscape.optional";
 
     /** A card that belongs to the optional group. */

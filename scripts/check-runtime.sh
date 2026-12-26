@@ -2,7 +2,7 @@
 # Compare the entire staged runtime with the pinned bot commit, including modes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-bot="${1:-../doombot-evolution}"
+bot="${1:-../DoomBot}"
 pin=$(cat BOT_REVISION)
 [[ "$pin" =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full commit ID in BOT_REVISION' >&2; exit 1; }
 expected=$(git -C "$bot" rev-parse --verify "$pin:runtime")

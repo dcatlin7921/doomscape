@@ -56,12 +56,13 @@ public final class WallpaperBinding {
         try {
             WallpaperManager wm = WallpaperManager.getInstance(ctx.getApplicationContext());
 
+            ComponentName ours = component(ctx);
             WallpaperInfo info = wm.getWallpaperInfo();
+            if (info != null && ours.equals(info.getComponent())) return BOUND;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                // API 34+ can name the component directly. A null info means a
-                // static wallpaper, which is definitely not ours.
-                if (info == null) return NOT_BOUND;
-                return info.getComponent().equals(component(ctx)) ? BOUND : NOT_BOUND;
+                // Android can apply a live wallpaper just to the lock screen.
+                WallpaperInfo lock = wm.getWallpaperInfo(WallpaperManager.FLAG_LOCK);
+                return lock != null && ours.equals(lock.getComponent()) ? BOUND : NOT_BOUND;
             }
 
             if (info == null) {
@@ -69,7 +70,7 @@ public final class WallpaperBinding {
                 // cannot confirm the user ever wanted ours.
                 return wasEverApplied(ctx) ? NOT_BOUND : UNKNOWN;
             }
-            return info.getComponent().equals(component(ctx)) ? BOUND : NOT_BOUND;
+            return NOT_BOUND;
         } catch (Exception e) {
             DiagLog.w(TAG, "could not read wallpaper state", e);
             return UNKNOWN;

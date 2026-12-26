@@ -193,7 +193,7 @@ public final class Stats {
         }
     }
 
-    /** Both wallpaper viewers send samples to this same ledger. */
+    /** All visible game views share the same ledger. */
     public static final class Accumulator {
         private final SharedPreferences prefs;
         private final Deque<Attempt> recent = new ArrayDeque<>();
@@ -215,7 +215,13 @@ public final class Stats {
             }
         }
 
-        /** Samples from the two main-looper polls share the same counter baseline. */
+        /** Keep the game counters across a pause but exclude time with no viewers. */
+        synchronized void onIdle() {
+            lastSampleElapsedMs = -1;
+            flushLocked();
+        }
+
+        /** One sample per shared main-looper poll. */
         public synchronized void onSample(DoomGame.Telemetry now) {
             if (now == null || !TelemetryDelta.hasMap(now)) return;
             long elapsed = SystemClock.elapsedRealtime();
@@ -280,7 +286,8 @@ public final class Stats {
                 ended = finish(Outcome.ABANDONED);
             }
 
-            if (newAttempt || now.levelTime != prev.levelTime || !live(now) || !live(prev)) {
+            if (lastSampleElapsedMs < 0 || newAttempt || now.levelTime != prev.levelTime
+                    || !live(now) || !live(prev)) {
                 lastSampleElapsedMs = elapsed;
             }
             if (newAttempt || deaths > 0 || clears > 0 || ended) dirty = true;

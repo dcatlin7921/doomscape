@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -12,6 +13,8 @@ import android.graphics.Point;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -23,6 +26,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -40,6 +45,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -50,6 +56,26 @@ import java.util.concurrent.Executors;
 public final class WallpaperEditorActivity extends Activity {
     private static final String TAG = "DoomScapeEditor";
     private static final int REQUEST_IMPORT_PHOTO = 0x5750;
+
+    // Stable IDs for restoring focus and the visible part of the editor.
+    private static final int ID_TITLE = 1;
+    private static final int ID_BACKGROUND = 2;
+    private static final int ID_SCENE = 3;
+    private static final int ID_IMPORT = 4;
+    private static final int ID_IMPORT_STATUS = 5;
+    private static final int ID_PREVIEW = 6;
+    private static final int ID_PREVIEW_STATUS = 7;
+    private static final int ID_GUIDE = 8;
+    private static final int ID_PLACEMENT = 9;
+    private static final int ID_HORIZONTAL = 10;
+    private static final int ID_VERTICAL = 11;
+    private static final int ID_ZOOM = 12;
+    private static final int ID_BRIGHTNESS = 13;
+    private static final int ID_GLOW = 14;
+    private static final int ID_RESET = 15;
+    private static final int ID_CANCEL = 16;
+    private static final int ID_APPLY = 17;
+    private static final int ID_PREVIEW_FRAME = 18;
 
     private static final int BG = 0xFF121212;
     private static final int CARD = 0xFF1E1E1E;
@@ -81,6 +107,7 @@ public final class WallpaperEditorActivity extends Activity {
     }
 
     private final GameDataPreparation.Listener preparationListener = this::onGameDataPrepared;
+    private final TelemetryWatcher watcher = new TelemetryWatcher();
     private final BroadcastReceiver powerSaveReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
@@ -92,8 +119,9 @@ public final class WallpaperEditorActivity extends Activity {
     private final List<SceneChoice> sceneChoices = new ArrayList<>();
     /** Uncommitted layouts survive scene switching and Activity recreation. */
     private final Map<String, WallpaperScenes.Layout> draftLayouts = new HashMap<>();
+    private final List<View> readingAnchors = new ArrayList<>();
 
-    private ScrollView scroll;
+    private EditorScrollView scroll;
     private LinearLayout content;
     private Spinner sceneSpinner;
     private ArrayAdapter<SceneChoice> sceneAdapter;
@@ -103,6 +131,7 @@ public final class WallpaperEditorActivity extends Activity {
     private Button applyButton;
     private AspectPreviewFrame previewFrame;
     private PreviewView previewView;
+    private TextView previewStatus;
     private HomeGuideView guideView;
     private CheckBox guideToggle;
     private TextView controlHelp;
@@ -139,6 +168,22 @@ public final class WallpaperEditorActivity extends Activity {
     private final PerformanceOverlay.FrameRate previewFps = new PerformanceOverlay.FrameRate();
     private boolean showGuide;
     private String gameDataMessage = "Preparing engine resources…";
+    private String pendingPreviewStatus;
+    private final Runnable updatePreviewStatus = () -> {
+        if (pendingPreviewStatus == null) {
+            if (previewStatus.getVisibility() == View.VISIBLE) {
+                scroll.keepReadingPosition();
+                previewStatus.setVisibility(View.GONE);
+            }
+        } else {
+            if (previewStatus.getVisibility() != View.VISIBLE
+                    || !pendingPreviewStatus.contentEquals(previewStatus.getText())) {
+                scroll.keepReadingPosition();
+                previewStatus.setText(pendingPreviewStatus);
+            }
+            previewStatus.setVisibility(View.VISIBLE);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -166,7 +211,7 @@ public final class WallpaperEditorActivity extends Activity {
         draftLayouts.put(selectedSceneId, draftLayout);
         refreshCatalog(false);
 
-        scroll = new ScrollView(this);
+        scroll = new EditorScrollView(this);
         scroll.setBackgroundColor(BG);
         scroll.setClipToPadding(false);
         scroll.setFillViewport(false);
@@ -181,11 +226,15 @@ public final class WallpaperEditorActivity extends Activity {
             int bottom = Math.max(insets.getSystemWindowInsetBottom(), dp(72));
             int top = Math.max(0, insets.getSystemWindowInsetTop());
             v.setPadding(0, 0, 0, bottom);
-            content.setPadding(pad, dp(26) + top, pad, dp(28));
+            content.setPadding(pad + insets.getSystemWindowInsetLeft(), dp(26) + top,
+                    pad + insets.getSystemWindowInsetRight(), dp(28));
             return insets;
         });
 
         buildUi();
+        if (savedInstanceState != null && !photoImportRunning) {
+            importStatus.setText(savedInstanceState.getCharSequence("import_status", ""));
+        }
         setContentView(scroll);
         scroll.requestApplyInsets();
         consumeCompletedPhoto();
@@ -197,6 +246,8 @@ public final class WallpaperEditorActivity extends Activity {
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
         title.setTextColor(TEXT);
         title.setTypeface(Typeface.DEFAULT_BOLD);
+        markHeading(title);
+        registerAnchor(title, ID_TITLE);
         content.addView(title);
 
         TextView subtitle = new TextView(this);
@@ -207,14 +258,28 @@ public final class WallpaperEditorActivity extends Activity {
         content.addView(subtitle);
 
         LinearLayout choiceCard = card(content);
-        choiceCard.addView(sectionLabel("Background"));
+        TextView backgroundTitle = sectionLabel("Background");
+        registerAnchor(backgroundTitle, ID_BACKGROUND);
+        choiceCard.addView(backgroundTitle);
         TextView choiceHelp = bodyText("Choose full screen, one of six CRT rooms, or a saved photo.");
         choiceHelp.setPadding(0, 0, 0, dp(8));
         choiceCard.addView(choiceHelp);
 
         sceneSpinner = new Spinner(this);
-        sceneAdapter = new ArrayAdapter<>(this,
-                android.R.layout.simple_spinner_item, sceneChoices);
+        registerAnchor(sceneSpinner, ID_SCENE);
+        sceneSpinner.setMinimumHeight(dp(48));
+        sceneAdapter = new ArrayAdapter<SceneChoice>(this,
+                android.R.layout.simple_spinner_item, sceneChoices) {
+            @Override
+            public View getView(int position, View convertView, ViewGroup parent) {
+                return wrapSceneName(super.getView(position, convertView, parent));
+            }
+
+            @Override
+            public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                return wrapSceneName(super.getDropDownView(position, convertView, parent));
+            }
+        };
         sceneAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         sceneSpinner.setAdapter(sceneAdapter);
         sceneSpinner.setContentDescription("Wallpaper background");
@@ -234,6 +299,7 @@ public final class WallpaperEditorActivity extends Activity {
         importRow.setOrientation(LinearLayout.HORIZONTAL);
         importRow.setGravity(Gravity.CENTER_VERTICAL);
         importPhotoButton = actionButton("Import photo");
+        registerAnchor(importPhotoButton, ID_IMPORT);
         importPhotoButton.setOnClickListener(v -> openPhotoPicker());
         LinearLayout.LayoutParams importButtonParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -242,6 +308,8 @@ public final class WallpaperEditorActivity extends Activity {
         choiceCard.addView(importRow);
 
         importStatus = bodyText(photoImportRunning ? "Importing photo…" : "");
+        registerAnchor(importStatus, ID_IMPORT_STATUS);
+        importStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         importStatus.setTextColor(MUTED);
         importStatus.setPadding(0, dp(6), 0, 0);
         choiceCard.addView(importStatus);
@@ -250,11 +318,19 @@ public final class WallpaperEditorActivity extends Activity {
         LinearLayout previewCard = card(content);
         previewCard.setGravity(Gravity.CENTER_HORIZONTAL);
         TextView previewTitle = sectionLabel("Live preview");
+        registerAnchor(previewTitle, ID_PREVIEW);
         previewCard.addView(previewTitle,
                 new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        previewStatus = bodyText(gameDataMessage);
+        registerAnchor(previewStatus, ID_PREVIEW_STATUS);
+        previewStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        previewCard.addView(previewStatus, matchWrapTop(dp(4)));
+        pendingPreviewStatus = gameDataMessage;
+
         previewFrame = new AspectPreviewFrame(this);
+        registerAnchor(previewFrame, ID_PREVIEW_FRAME);
         previewFrame.setBackground(rounded(0xFF080808, dp(14), 0xFF373737, dp(1)));
         previewFrame.setClipToOutline(true);
         previewView = new PreviewView(this);
@@ -271,6 +347,7 @@ public final class WallpaperEditorActivity extends Activity {
         previewCard.addView(previewFrame, previewParams);
 
         guideToggle = new CheckBox(this);
+        registerAnchor(guideToggle, ID_GUIDE);
         guideToggle.setText("Show clock and app icon guide");
         guideToggle.setTextColor(TEXT);
         guideToggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -285,22 +362,25 @@ public final class WallpaperEditorActivity extends Activity {
         previewCard.addView(guideToggle, guideParams);
 
         LinearLayout controlsCard = card(content);
-        controlsCard.addView(sectionLabel("Placement and light"));
+        TextView placementTitle = sectionLabel("Placement and light");
+        registerAnchor(placementTitle, ID_PLACEMENT);
+        controlsCard.addView(placementTitle);
         controlHelp = bodyText("");
         controlHelp.setPadding(0, 0, 0, dp(4));
         controlsCard.addView(controlHelp);
-        horizontalBar = addSlider(controlsCard, "Horizontal position", 100,
+        horizontalBar = addSlider(controlsCard, ID_HORIZONTAL, "Horizontal position", 100,
                 "Center", v -> setDraftValue(v, 0));
-        verticalBar = addSlider(controlsCard, "Vertical position", 100,
+        verticalBar = addSlider(controlsCard, ID_VERTICAL, "Vertical position", 100,
                 "Center", v -> setDraftValue(v, 1));
-        zoomBar = addSlider(controlsCard, "Zoom", 175,
+        zoomBar = addSlider(controlsCard, ID_ZOOM, "Zoom", 175,
                 "100%", v -> setDraftValue(v, 2));
-        brightnessBar = addSlider(controlsCard, "Room brightness", 125,
+        brightnessBar = addSlider(controlsCard, ID_BRIGHTNESS, "Room brightness", 125,
                 "100%", v -> setDraftValue(v, 3));
-        glowBar = addSlider(controlsCard, "Screen glow", 100,
+        glowBar = addSlider(controlsCard, ID_GLOW, "Screen glow", 100,
                 "0%", v -> setDraftValue(v, 4));
 
         resetButton = secondaryButton("Reset layout");
+        registerAnchor(resetButton, ID_RESET);
         resetButton.setOnClickListener(v -> resetCurrentScene());
         LinearLayout.LayoutParams resetParams = matchWrapTop(dp(10));
         controlsCard.addView(resetButton, resetParams);
@@ -311,27 +391,39 @@ public final class WallpaperEditorActivity extends Activity {
         content.addView(applyHint);
 
         LinearLayout actionRow = new LinearLayout(this);
-        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        boolean stacked = getResources().getConfiguration().fontScale >= 1.5f;
+        actionRow.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
         Button cancel = secondaryButton("Cancel");
+        registerAnchor(cancel, ID_CANCEL);
         cancel.setOnClickListener(v -> finish());
         LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         actionParams.rightMargin = dp(6);
-        actionRow.addView(cancel, actionParams);
+        actionRow.addView(cancel, stacked ? matchWrapTop(0) : actionParams);
         applyButton = actionButton("Apply");
+        registerAnchor(applyButton, ID_APPLY);
         applyButton.setOnClickListener(v -> applyDraft());
         LinearLayout.LayoutParams applyParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         applyParams.leftMargin = dp(6);
-        actionRow.addView(applyButton, applyParams);
+        actionRow.addView(applyButton, stacked ? matchWrapTop(dp(8)) : applyParams);
         content.addView(actionRow);
 
         applySelectedSceneToUi();
         populateSceneSpinner();
     }
 
-    private SeekBar addSlider(LinearLayout parent, String title, int max,
+    private View wrapSceneName(View view) {
+        if (view instanceof TextView) {
+            TextView name = (TextView) view;
+            name.setSingleLine(false);
+            name.setEllipsize(null);
+        }
+        return view;
+    }
+
+    private SeekBar addSlider(LinearLayout parent, int id, String title, int max,
                               String initialValue, SliderAction action) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
@@ -342,16 +434,22 @@ public final class WallpaperEditorActivity extends Activity {
         labels.setGravity(Gravity.CENTER_VERTICAL);
         TextView name = bodyText(title);
         name.setTextColor(TEXT);
+        name.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         labels.addView(name, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView value = bodyText(initialValue);
         value.setTextColor(MUTED);
         value.setGravity(Gravity.RIGHT);
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
         labels.addView(value, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         row.addView(labels);
 
         SeekBar seek = new SeekBar(this);
+        registerAnchor(seek, id);
+        seek.setMinimumHeight(dp(48));
         seek.setMax(max);
         seek.setProgress(max / 2);
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -359,7 +457,7 @@ public final class WallpaperEditorActivity extends Activity {
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
                 if (suppressSliderChanges) return;
                 action.onChanged(progress);
-                value.setText(sliderLabel(bar, progress));
+                showSliderValue(bar, value);
             }
 
             @Override public void onStartTrackingTouch(SeekBar bar) { }
@@ -389,6 +487,12 @@ public final class WallpaperEditorActivity extends Activity {
         if (bar == zoomBar) return Math.round(25 + progress) + "%";
         if (bar == brightnessBar) return Math.round(25 + progress) + "%";
         return progress + "%";
+    }
+
+    private void showSliderValue(SeekBar bar, TextView label) {
+        String value = sliderLabel(bar, bar.getProgress());
+        label.setText(value);
+        if (android.os.Build.VERSION.SDK_INT >= 30) bar.setStateDescription(value);
     }
 
     private void setDraftValue(int progress, int which) {
@@ -426,6 +530,9 @@ public final class WallpaperEditorActivity extends Activity {
         if (!WallpaperScenes.isValid(draftLayout)) {
             draftLayout = WallpaperScenes.defaultLayout(selectedSceneId);
             draftLayouts.put(selectedSceneId, draftLayout);
+        }
+        if (sceneSpinner != null && selectedScene != null && android.os.Build.VERSION.SDK_INT >= 30) {
+            sceneSpinner.setStateDescription(new SceneChoice(selectedScene).toString());
         }
         setSliderProgress(horizontalBar, Math.round(draftLayout.x * 100f + 50f));
         setSliderProgress(verticalBar, Math.round(draftLayout.y * 100f + 50f));
@@ -466,7 +573,7 @@ public final class WallpaperEditorActivity extends Activity {
         else if (bar == zoomBar) value = zoomValue;
         else if (bar == brightnessBar) value = brightnessValue;
         else value = glowValue;
-        if (value != null) value.setText(sliderLabel(bar, bar.getProgress()));
+        if (value != null) showSliderValue(bar, value);
         suppressSliderChanges = false;
     }
 
@@ -651,8 +758,9 @@ public final class WallpaperEditorActivity extends Activity {
         if (result == null || !result.ok()) {
             gameDataFailed = true;
             gameDataReady = false;
-            gameDataMessage = result == null ? "Engine resources could not be prepared." : result.message;
-            if (previewView != null) previewView.invalidate();
+            gameDataMessage = result == null || result.message == null || result.message.trim().isEmpty()
+                    ? "Return to DoomScape setup to prepare engine resources." : result.message;
+            setPreviewStatus(waitingStatus());
             return;
         }
         gameDataFailed = false;
@@ -665,6 +773,8 @@ public final class WallpaperEditorActivity extends Activity {
         if (!resumed || !gameDataReady || viewerAttached) return;
         DoomGame.get().attach(this);
         viewerAttached = true;
+        watcher.start();
+        setPreviewStatus(waitingStatus());
         updatePreviewDisplaySettings();
         ViewerDisplaySettings.reapply();
         if (previewView != null) previewView.setLive(true);
@@ -672,6 +782,7 @@ public final class WallpaperEditorActivity extends Activity {
 
     private void detachPreviewViewer() {
         if (!viewerAttached) return;
+        watcher.stop();
         viewerAttached = false;
         int measured = previewFps.get();
         if (measured >= 0) lastPreviewFps = measured;
@@ -692,6 +803,7 @@ public final class WallpaperEditorActivity extends Activity {
         gameDataReady = false;
         gameDataFailed = false;
         gameDataMessage = "Preparing engine resources…";
+        setPreviewStatus(gameDataMessage);
         GameDataPreparation.prepare(this, preparationListener, false);
         consumeCompletedPhoto();
     }
@@ -718,6 +830,7 @@ public final class WallpaperEditorActivity extends Activity {
         detachPreviewViewer();
         unregisterThermalListener();
         closeRenderer();
+        previewStatus.removeCallbacks(updatePreviewStatus);
         if (activeEditor.get() == this) activeEditor = new WeakReference<>(null);
         super.onDestroy();
     }
@@ -745,7 +858,22 @@ public final class WallpaperEditorActivity extends Activity {
         outState.putFloat("layout_zoom", draftLayout.zoom);
         outState.putFloat("layout_brightness", draftLayout.brightness);
         outState.putFloat("layout_glow", draftLayout.glow);
+        if (!photoImportRunning) outState.putCharSequence("import_status", importStatus.getText());
+        ScrollPosition position = scroll.savedPosition();
+        outState.putInt("scroll_anchor", position.anchor);
+        outState.putInt("scroll_offset", position.offset);
+        outState.putInt("scroll_y", position.scrollY);
+        outState.putInt("accessibility_focus", accessibilityFocus());
         super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle state) {
+        super.onRestoreInstanceState(state);
+        scroll.pendingPosition = new ScrollPosition(state.getInt("scroll_anchor", View.NO_ID),
+                state.getInt("scroll_offset"), state.getInt("scroll_y"));
+        scroll.pendingAccessibilityFocus = state.getInt("accessibility_focus", View.NO_ID);
+        scroll.requestLayout();
     }
 
     private void restoreDraftLayouts(Bundle state) {
@@ -775,6 +903,26 @@ public final class WallpaperEditorActivity extends Activity {
         renderer.setInvalidationListener(null);
         renderer.close();
         renderer = null;
+    }
+
+    private void setPreviewStatus(String status) {
+        if (Objects.equals(status, pendingPreviewStatus)) return;
+        pendingPreviewStatus = status;
+        // Updating the status may reflow the card. Post it outside drawing.
+        previewStatus.removeCallbacks(updatePreviewStatus);
+        previewStatus.post(updatePreviewStatus);
+    }
+
+    private String waitingStatus() {
+        DoomGame game = DoomGame.get();
+        if (gameDataFailed) return "Engine resources need attention. " + gameDataMessage;
+        if (!gameDataReady) return "Preparing engine resources…";
+        if (game.isEngineStarted()) return "Waiting for a live game frame…";
+        if (!WadLibrary.hasSelectedFile(this)) {
+            return "Select a game to preview. Import or select an IWAD in DoomScape setup.";
+        }
+        String error = game.getWadStartError();
+        return error == null ? "Starting live gameplay…" : "Check the selected game. " + error;
     }
 
     private void registerPowerSaveReceiver() {
@@ -868,17 +1016,12 @@ public final class WallpaperEditorActivity extends Activity {
         label.setTextColor(HEADING);
         label.setTypeface(Typeface.DEFAULT_BOLD);
         label.setPadding(0, 0, 0, dp(7));
-        if (android.os.Build.VERSION.SDK_INT >= 28) {
-            label.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-                @Override
-                public void onInitializeAccessibilityNodeInfo(View host,
-                        android.view.accessibility.AccessibilityNodeInfo info) {
-                    super.onInitializeAccessibilityNodeInfo(host, info);
-                    info.setHeading(true);
-                }
-            });
-        }
+        markHeading(label);
         return label;
+    }
+
+    private void markHeading(TextView label) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
     }
 
     private TextView bodyText(String text) {
@@ -895,7 +1038,7 @@ public final class WallpaperEditorActivity extends Activity {
         button.setAllCaps(false);
         button.setTextColor(Color.WHITE);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        button.setBackground(rounded(ACCENT, dp(10), ACCENT, 0));
+        button.setBackground(buttonBackground(ACCENT, ACCENT, 0));
         button.setMinHeight(dp(48));
         return button;
     }
@@ -906,9 +1049,17 @@ public final class WallpaperEditorActivity extends Activity {
         button.setAllCaps(false);
         button.setTextColor(TEXT);
         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        button.setBackground(rounded(0xFF303030, dp(10), 0xFF515151, dp(1)));
+        button.setBackground(buttonBackground(0xFF303030, 0xFF515151, dp(1)));
         button.setMinHeight(dp(48));
         return button;
+    }
+
+    private RippleDrawable buttonBackground(int color, int strokeColor, int strokeWidth) {
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},
+                rounded(color, dp(10), HEADING, dp(2)));
+        states.addState(new int[0], rounded(color, dp(10), strokeColor, strokeWidth));
+        return new RippleDrawable(ColorStateList.valueOf(0x35FFFFFF), states, null);
     }
 
     private GradientDrawable rounded(int color, int radius, int strokeColor, int strokeWidth) {
@@ -929,6 +1080,107 @@ public final class WallpaperEditorActivity extends Activity {
     private int dp(float value) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP,
                 value, getResources().getDisplayMetrics()));
+    }
+
+    private void registerAnchor(View view, int id) {
+        view.setId(id);
+        // Window restores keyboard focus by ID. The selected scene and its
+        // draft already own the widget values.
+        view.setSaveEnabled(false);
+        readingAnchors.add(view);
+    }
+
+    private boolean touchExplorationEnabled() {
+        AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+        return manager != null && manager.isTouchExplorationEnabled();
+    }
+
+    private int accessibilityFocus() {
+        if (!touchExplorationEnabled()) return View.NO_ID;
+        for (View view : readingAnchors) {
+            if (!view.isShown()) continue;
+            AccessibilityNodeInfo info = view.createAccessibilityNodeInfo();
+            if (info == null) continue;
+            boolean focused = info.isAccessibilityFocused();
+            info.recycle();
+            if (focused) return view.getId();
+        }
+        return View.NO_ID;
+    }
+
+    private static final class ScrollPosition {
+        final int anchor;
+        final int offset;
+        final int scrollY;
+
+        ScrollPosition(int anchor, int offset, int scrollY) {
+            this.anchor = anchor;
+            this.offset = offset;
+            this.scrollY = scrollY;
+        }
+    }
+
+    private final class EditorScrollView extends ScrollView {
+        private final Rect anchorBounds = new Rect();
+        private ScrollPosition pendingPosition;
+        private int pendingAccessibilityFocus = View.NO_ID;
+
+        EditorScrollView(Context context) { super(context); }
+
+        private int anchorTop(View view) {
+            anchorBounds.set(0, 0, view.getWidth(), view.getHeight());
+            content.offsetDescendantRectToMyCoords(view, anchorBounds);
+            return content.getTop() + anchorBounds.top;
+        }
+
+        ScrollPosition savedPosition() {
+            if (pendingPosition != null) return pendingPosition;
+            int y = getScrollY();
+            int closestTop = Integer.MIN_VALUE;
+            int id = View.NO_ID;
+            for (View view : readingAnchors) {
+                if (!view.isShown() || view.getHeight() == 0) continue;
+                int top = anchorTop(view);
+                if (top <= y && top >= closestTop) {
+                    closestTop = top;
+                    id = view.getId();
+                }
+            }
+            return new ScrollPosition(id, id == View.NO_ID ? 0 : y - closestTop, y);
+        }
+
+        void keepReadingPosition() {
+            if (isLaidOut() && pendingPosition == null) pendingPosition = savedPosition();
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            if (changed) keepReadingPosition();
+            super.onLayout(changed, left, top, right, bottom);
+            if (pendingPosition != null) {
+                ScrollPosition position = pendingPosition;
+                pendingPosition = null;
+                View anchor = findViewById(position.anchor);
+                int y = position.scrollY;
+                if (anchor != null && anchor.isShown() && anchor.getHeight() > 0) {
+                    int offset = position.offset;
+                    if (anchor == previewFrame) offset = Math.min(offset, anchor.getHeight() - 1);
+                    y = anchorTop(anchor) + offset;
+                }
+                scrollTo(0, y);
+            }
+            if (pendingAccessibilityFocus != View.NO_ID) {
+                int id = pendingAccessibilityFocus;
+                pendingAccessibilityFocus = View.NO_ID;
+                post(() -> {
+                    View view = findViewById(id);
+                    if (view != null && view.isShown() && touchExplorationEnabled()) {
+                        view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS,
+                                null);
+                    }
+                });
+            }
+        }
     }
 
     private int screenAspectWidth() {
@@ -975,20 +1227,24 @@ public final class WallpaperEditorActivity extends Activity {
     }
 
     private final class PreviewView extends View {
-        private final Paint statusPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final PerformanceOverlay performanceOverlay = new PerformanceOverlay("Preview");
         private final Rect destination = new Rect();
         private boolean live;
+        private long lastLiveFrameAt;
 
         PreviewView(Context context) {
             super(context);
             setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
         void setLive(boolean value) {
             live = value;
             previewFps.reset();
-            if (!value) performanceOverlay.reset();
+            if (!value) {
+                lastLiveFrameAt = 0;
+                performanceOverlay.reset();
+            }
             removeCallbacks(nextFrame);
             invalidate();
         }
@@ -1023,7 +1279,12 @@ public final class WallpaperEditorActivity extends Activity {
                 guideView.setVisibility(hasLiveFrame && guideToggle.isChecked()
                         ? View.VISIBLE : View.GONE);
             }
-            if (!hasLiveFrame) drawWaitingState(canvas);
+            if (hasLiveFrame) lastLiveFrameAt = drawStarted;
+            // A brief unstable frame read should not make the warning flash or
+            // move the editor controls while a live scene is playing.
+            String status = lastLiveFrameAt != 0 && drawStarted - lastLiveFrameAt < 750L
+                    ? null : waitingStatus();
+            setPreviewStatus(status);
             if (live && hasLiveFrame) previewFps.record();
             if (live && viewerAttached && performanceOverlay.isEnabled()) {
                 performanceOverlay.draw(canvas, previewFps, pacing,
@@ -1036,55 +1297,6 @@ public final class WallpaperEditorActivity extends Activity {
             }
         }
 
-        private void drawWaitingState(Canvas canvas) {
-            String message;
-            String detail = "The preview uses the current game session.";
-            DoomGame game = DoomGame.get();
-            if (gameDataFailed) {
-                message = "Engine resources need attention";
-                detail = shortMessage(gameDataMessage);
-            } else if (!gameDataReady) {
-                message = "Preparing engine resources…";
-            } else if (!game.isEngineStarted() && !WadLibrary.hasSelectedFile(getContext())) {
-                message = "Select a game IWAD";
-                detail = "Import or select one in DoomScape setup.";
-            } else if (!game.isEngineStarted() && game.getWadStartError() != null) {
-                message = "Check the selected IWAD";
-                detail = shortMessage(game.getWadStartError());
-            } else if (!game.isEngineStarted()) {
-                message = "Starting live gameplay…";
-            } else {
-                message = "Waiting for a live game frame…";
-            }
-
-            float width = getWidth();
-            float height = getHeight();
-            float textSize = Math.max(dp(13), width * 0.055f);
-            float plateW = Math.min(width - dp(20), Math.max(width * 0.68f, dp(170)));
-            float plateH = dp(78);
-            float left = (width - plateW) / 2f;
-            float top = (height - plateH) / 2f;
-            statusPaint.setColor(0xDD080808);
-            canvas.drawRoundRect(left, top, left + plateW, top + plateH,
-                    dp(8), dp(8), statusPaint);
-            statusPaint.setColor(TEXT);
-            statusPaint.setTextAlign(Paint.Align.CENTER);
-            statusPaint.setTypeface(Typeface.DEFAULT_BOLD);
-            statusPaint.setTextSize(textSize);
-            canvas.drawText(message, width / 2f, top + plateH * 0.48f, statusPaint);
-            statusPaint.setColor(0xFFBDBDBD);
-            statusPaint.setTypeface(Typeface.DEFAULT);
-            statusPaint.setTextSize(Math.max(dp(10), textSize * 0.68f));
-            canvas.drawText(detail, width / 2f, top + plateH * 0.76f, statusPaint);
-            statusPaint.setTextAlign(Paint.Align.LEFT);
-        }
-
-        private String shortMessage(String message) {
-            if (message == null || message.trim().isEmpty()) return "Return to setup to prepare engine resources.";
-            if (message.length() > 66) return message.substring(0, 63) + "…";
-            return message;
-        }
-
     }
 
     /** Static composition guide; this never receives clicks or changes state. */
@@ -1095,6 +1307,7 @@ public final class WallpaperEditorActivity extends Activity {
             super(context);
             setClickable(false);
             setFocusable(false);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
         @Override

@@ -68,16 +68,6 @@ public final class TelemetryWatcher {
         void onEvent(Event event);
     }
 
-    /**
-     * Receives every non-null sample, before any diffing.
-     *
-     * Stats accumulates from this so the two consumers share one read of the
-     * header per tick rather than opening the mapping twice.
-     */
-    public interface SampleListener {
-        void onSample(DoomGame.Telemetry sample);
-    }
-
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static final List<TelemetryWatcher> viewers = new ArrayList<>();
     private static final Deque<Event> history = new ArrayDeque<>();
@@ -96,7 +86,6 @@ public final class TelemetryWatcher {
     private static boolean writing;
 
     private Listener listener;
-    private SampleListener sampleListener;
 
     private static final Runnable poll = new Runnable() {
         @Override
@@ -109,10 +98,6 @@ public final class TelemetryWatcher {
 
     public void setListener(Listener listener) {
         this.listener = listener;
-    }
-
-    public void setSampleListener(SampleListener listener) {
-        sampleListener = listener;
     }
 
     public void start() {
@@ -129,6 +114,9 @@ public final class TelemetryWatcher {
         if (!viewers.remove(this)) return;
         if (viewers.isEmpty()) {
             handler.removeCallbacks(poll);
+            // Capture the last fraction of a second before the engine pauses.
+            sample();
+            Stats.ledger().onIdle();
             prev = null;
             lastKillBand = -1;
             lastThreat = 0;
@@ -147,10 +135,8 @@ public final class TelemetryWatcher {
         DoomGame.Telemetry now = DoomGame.get().readTelemetry();
         if (now == null) return;
 
-        for (TelemetryWatcher viewer : viewers) {
-            SampleListener listener = viewer.sampleListener;
-            if (listener != null) listener.onSample(now);
-        }
+        // Wallpaper, picker and editor share one engine and one stats cursor.
+        Stats.ledger().onSample(now);
 
         if (!TelemetryDelta.hasMap(now)) return;
         if (prev == null) {

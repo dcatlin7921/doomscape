@@ -151,6 +151,24 @@ Bot bots[MAXPLAYERS];
 
 namespace
 {
+   struct FailedOpeningSecret
+   {
+      const sector_t *modeled = nullptr;
+      const sector_t *actual = nullptr;
+   } failedOpeningSecret;
+
+   bool hasOpeningProgress(const player_t &player)
+   {
+      if(player.killcount || player.itemcount || player.secretcount)
+         return true;
+      const char *const keys[] = {ARTI_BLUECARD, ARTI_YELLOWCARD, ARTI_REDCARD,
+                                 ARTI_BLUESKULL, ARTI_YELLOWSKULL, ARTI_REDSKULL};
+      for(const char *key : keys)
+         if(E_GetItemOwnedAmountName(&player, key))
+            return true;
+      return false;
+   }
+
    constexpr int kPolicyPursuitTics = 20 * TICRATE;
    constexpr int kPolicyInterruptionTics = 8 * TICRATE;
    constexpr unsigned kRetainedGoalFailedReplans = 3;
@@ -1395,6 +1413,7 @@ void Bot::mapInit(bool keepExitPreference)
 {
    if(!keepExitPreference && this == &bots[consoleplayer])
    {
+      failedOpeningSecret = {};
       resetHiNavigation();
 #ifdef __ANDROID__
       hiProfileLogPending = true;
@@ -6160,6 +6179,11 @@ bool Bot::policyObjective(const BSubsec &candidate, BotPathEnd &end, void *data)
    {
       if(!explore || player.secretcount >= totalsecret || !P_IsSecret(floor))
          return false;
+      if(&self == &bots[consoleplayer] && failedOpeningSecret.modeled == floor &&
+         !hasOpeningProgress(player) &&
+         P_ExtremeSectorAtPoint(player.mo, surf_floor) == failedOpeningSecret.actual &&
+         P_ExtremeSectorAtPoint(target.x, target.y, surf_floor) == failedOpeningSecret.actual)
+         return false;
       secret = floor;
    }
 
@@ -6255,6 +6279,20 @@ bool Bot::policyObjectiveActive()
    BotPathEnd current;
    if(!policyObjectiveActive(current))
       return false;
+   // An opening route reached its aim, but the floor under the player cannot
+   // award the modeled secret. Suppress only that alias while on this floor.
+   if(this == &bots[consoleplayer] && m_policySecret && ss == m_policyDestination &&
+      (current.coord - v2fixed_t(*pl->mo)).chebabs() <= pl->mo->radius && !hasOpeningProgress(*pl))
+   {
+      const sector_t *actual = P_ExtremeSectorAtPoint(current.coord.x, current.coord.y, surf_floor);
+      if(actual != m_policySecret && !P_IsSecret(actual) &&
+         P_ExtremeSectorAtPoint(pl->mo, surf_floor) == actual && pl->mo->z == actual->srf.floor.height &&
+         P_ExtremeSectorAtPoint(m_path.start.x, m_path.start.y, surf_floor) != actual)
+      {
+         failedOpeningSecret = {m_policySecret, actual};
+         return false;
+      }
+   }
    m_path.end = current;
    return true;
 }

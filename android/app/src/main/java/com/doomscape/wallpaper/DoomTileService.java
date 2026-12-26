@@ -1,6 +1,5 @@
 package com.doomscape.wallpaper;
 
-import android.app.WallpaperManager;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
@@ -127,7 +126,10 @@ public class DoomTileService extends TileService {
         Tile tile = getQsTile();
         if (tile == null) return;
 
-        Snapshot s = readSnapshot();
+        // A canceled preview or an earlier wallpaper can leave a readable frame.
+        // Check the current binding before presenting that frame as wallpaper data.
+        int binding = WallpaperBinding.state(this);
+        Snapshot s = binding == WallpaperBinding.BOUND ? readSnapshot() : null;
 
         /*
          * Five states, not two, and the ordering is now the app's ordering.
@@ -145,12 +147,14 @@ public class DoomTileService extends TileService {
          * since v1.8.4 for exactly this reason. Both now call HealthRules, so
          * the tile and the settings screen cannot disagree.
          */
-        if (!s.valid) {
+        if (s == null || !s.valid) {
             tile.setState(Tile.STATE_INACTIVE);
             tile.setLabel("DoomScape");
-            setSubtitle(tile, isCurrentWallpaper()
-                    ? "Not started - tap to open settings"
-                    : "Not the wallpaper - tap to set it");
+            setSubtitle(tile, binding == WallpaperBinding.UNKNOWN
+                    ? "Tap to check wallpaper settings"
+                    : binding == WallpaperBinding.BOUND
+                      ? "Not started - tap to open settings"
+                      : "Not the wallpaper - tap to set it");
         } else {
             final int state = HealthRules.stateOf(s.suspended, s.writerIdleMs, s.health, s.frame);
             boolean live = HealthRules.isLive(state);
@@ -279,16 +283,4 @@ public class DoomTileService extends TileService {
         }
     }
 
-    /** True when DoomScape is the current wallpaper. Drives the honest label. */
-    private boolean isCurrentWallpaper() {
-        try {
-            WallpaperManager wm = WallpaperManager.getInstance(this);
-            android.app.WallpaperInfo info = wm.getWallpaperInfo();
-            return info != null
-                    && info.getComponent().equals(
-                            new ComponentName(this, DoomWallpaperService.class));
-        } catch (Exception e) {
-            return false;
-        }
-    }
 }
