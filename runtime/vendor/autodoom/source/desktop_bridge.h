@@ -20,6 +20,7 @@ void DD_SetRenderLerp(int fraction);
 bool DD_NativeQuit();
 void DD_Init();
 void DD_Poll();
+void DD_RunMaintenance();
 void DD_Export(SDL_Surface *surface);
 void DD_Heartbeat();
 void DD_ProfileSample(unsigned tics, unsigned frames, uint64_t ticNs, uint64_t renderNs);

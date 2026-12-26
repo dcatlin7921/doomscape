@@ -2018,6 +2018,7 @@ void D_DoomMain()
          I_StartFrame();
          I_StartTic(); // bridge polls after SDL has cleared unfocused mouse state
          DD_Poll();
+         DD_RunMaintenance(); // only between complete tics, never inside the map loader
          D_ProcessEvents();
          const uint64_t now = SDL_GetPerformanceCounter();
          const uint64_t frequency = SDL_GetPerformanceFrequency();

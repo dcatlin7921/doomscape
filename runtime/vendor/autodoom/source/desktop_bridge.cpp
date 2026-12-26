@@ -1064,7 +1064,7 @@ const char *command(const std::string &line)
             /*
              * Checkpoint on the way into suspension.
              *
-             * The periodic timer now skips a suspended engine (see DD_Poll), so
+             * The periodic timer skips a suspended engine (see DD_RunMaintenance), so
              * this is what keeps the guarantee that a paused world is saved: the
              * last checkpoint is at most the age of the decision to pause,
              * rather than up to thirty seconds of unsaved play. Once, on the
@@ -1699,6 +1699,7 @@ static void DD_FinishNativeQuit()
 /* Defined before DD_Init, which resets them for each generation. */
 static const long RSS_CEILING_KB = 320 * 1024;   /* 320 MB */
 static bool rssCeilingTripped = false;
+static bool previousRssHigh = false;
 static uint64_t lastRssCheckMs = 0;
 
 void DD_Init()
@@ -1743,6 +1744,7 @@ void DD_Init()
     /* A new generation gets a fresh ceiling latch, so the guard can report once
      * per engine life rather than once per process. */
     rssCeilingTripped = false;
+    previousRssHigh = false;
     lastRssCheckMs = 0;
     if(lstat(socketPath.c_str(), &info) == 0) {
         if(!S_ISSOCK(info.st_mode) || info.st_uid != geteuid())
@@ -1854,6 +1856,8 @@ static bool rssOverCeiling(uint64_t now)
 {
     if(now - lastRssCheckMs < 5000) return false;
     lastRssCheckMs = now;
+    const bool confirm = previousRssHigh;
+    previousRssHigh = false;
     FILE *f = fopen("/proc/self/statm", "r");
     if(!f) return false;
     long total = 0, resident = 0;
@@ -1870,8 +1874,15 @@ static bool rssOverCeiling(uint64_t now)
     if(pageKb <= 0) pageKb = 4;
     const long rssKb = resident * pageKb;
     if(rssKb <= RSS_CEILING_KB) return false;
-    fprintf(stderr, "DoomScape: RSS %ld KB over the %ld KB ceiling; "
-                    "checkpointing and retiring the engine\n", rssKb, RSS_CEILING_KB);
+    // A map change can leave a temporary allocation peak past the first frame.
+    if(!confirm) {
+        previousRssHigh = true;
+        fprintf(stderr, "DoomScape: RSS %ld KB above %ld KB, rechecking in 5 s\n",
+                rssKb, RSS_CEILING_KB);
+        return false;
+    }
+    fprintf(stderr, "DoomScape: RSS %ld KB still above %ld KB, checkpointing\n",
+            rssKb, RSS_CEILING_KB);
     return true;
 }
 
@@ -1949,6 +1960,23 @@ void DD_Poll()
     DD_FinishNativeQuit();
     recoverAmbientWorld();
     applyMode();
+    if(stopping) {
+        if(checkpointOnStop) save();
+        I_QuitFast();
+    }
+}
+
+void DD_RunMaintenance()
+{
+    // Loading a bot map pumps I_StartTic and DD_Poll while world data is only
+    // partly built. Keep socket input responsive there, but never run automatic
+    // checkpoints or sample the cache builder's temporary working set there.
+    if(!enabled || !header || stopping) return;
+    if(suspended || levelPending()) {
+        previousRssHigh = false;
+        return;
+    }
+    const uint64_t now = SDL_GetTicks64();
     /*
      * Periodic checkpoint, but only while the world is actually moving.
      *
@@ -1966,17 +1994,12 @@ void DD_Poll()
      * engine's exit path saves too. A suspended world is not changing, so
      * repeated checkpoints of it are writes with nothing to record.
      */
-    if(!stopping && !suspended && !levelPending() && now >= lastSave && now - lastSave >= 30000) {
+    const bool high = !rssCeilingTripped && rssOverCeiling(now);
+    if(high || (now >= lastSave && now - lastSave >= 30000)) {
         save();
         lastSave = now;
     }
-    /*
-     * Memory ceiling check, on the same cadence as the socket poll. On breach
-     * the engine checkpoints (so nothing is lost) and then suspends itself, which
-     * is a controlled stop the Java side can see and report — rather than an LMK
-     * kill that could land mid-write.
-     */
-    if(!stopping && header && !rssCeilingTripped && rssOverCeiling(now)) {
+    if(high) {
         /*
          * Latched: once per engine generation, and no more. The recovery this
          * guard assumes — retiring the engine so a fresh one can start — is not
@@ -1984,21 +2007,11 @@ void DD_Poll()
          * repeating it only stutters the wallpaper. See the ceiling's comment.
          */
         rssCeilingTripped = true;
-        save();
-        lastSave = now;
         suspended = true;
-        if(header) {
-            beginWrite();
-            /* Signal the reason without inventing a new field: this is a
-             * deliberate suspension, and the beat stops so consumers see it. */
-            header->suspended = 1;
-            endWrite();
-        }
+        beginWrite();
+        header->suspended = 1;
+        endWrite();
         fprintf(stderr, "DoomScape: memory ceiling reached; engine suspended\n");
-    }
-    if(stopping) {
-        if(checkpointOnStop) save();
-        I_QuitFast();
     }
 }
 
