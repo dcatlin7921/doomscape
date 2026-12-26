@@ -16,6 +16,12 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
+# SDL's sources are extracted without their own .git directory. Its fallback
+# git describe would otherwise identify the enclosing wallpaper checkout.
+set(SDL_PINS "${APP_ROOT}/runtime/sources.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SDL_PINS}")
+file(READ "${SDL_PINS}" PINNED_SOURCES)
+string(JSON SDL_SOURCE_VERSION GET "${PINNED_SOURCES}" SDL2 1)
 add_subdirectory(${SDL2_ROOT} ${CMAKE_BINARY_DIR}/sdl2)
 set(SDL2MIXER_SAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL2MIXER_VENDORED OFF CACHE BOOL "" FORCE)

@@ -49,6 +49,8 @@ Run these commands from the source folder. Adjust the SDK paths if needed.
 ```sh
 export ANDROID_HOME="$HOME/Android/Sdk"
 export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
+# Use the Build 64 source date for the engine's compile-time strings.
+export SOURCE_DATE_EPOCH=1798243200
 ./scripts/native.sh
 ./scripts/package.sh
 ```
@@ -56,6 +58,8 @@ export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.1.12297006"
 The scripts compile x86_64 and arm64-v8a, check the frame layout, verify the test signature and alignment, and print the APK path. For a faster emulator build, pass `x86_64` to both scripts. Install on a clean test device with `adb install /path/to/the-local.apk`.
 
 The generated test key is local to `build/`. This test package uses the original application ID and a separate signing key. Keep it on a clean device or emulator.
+
+To compare a rebuild with the release, start in a fresh folder with the tools listed above and the source date set before compiling. Compare the uncompressed APK entries outside `META-INF/`. APK signatures, alignment padding and ZIP timestamps are separate from the app payload.
 
 For a signed update, run `./scripts/package.sh --unsigned` instead. Sign the printed aligned APK externally with the existing installation’s key. Use `apksigner verify --print-certs` to compare the old and new certificates and `zipalign -c -P 16 4` to verify the signed file. Keep signing material outside the repository. Reserve development keys for testing.
 
