@@ -18,6 +18,10 @@ done
 code=$(sed -n 's/^versionCode=//p' VERSION)
 version=$(sed -n 's/^versionName=//p' VERSION)
 [[ "$code" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+if ! grep -Fq "The public Build $code source is tagged v$version." "$source_dir/assets/legal/NOTICE.txt"; then
+    echo "Update the source tag in legal/NOTICE.txt to match VERSION before packaging." >&2
+    exit 1
+fi
 umask 077
 work=$(mktemp -d "$root/build/package.XXXXXXXX")
 cd "$work"
